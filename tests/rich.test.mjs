@@ -14,7 +14,9 @@ const code=(source,text)=>({...M,source,outputs:[{output_type:"stream",name:"std
 const array=(source,count=2)=>({...M,source,outputs:[{output_type:"execute_result",execution_count:count,
   data:{"text/plain":"array([[8, 2],\n       [1, 4]], dtype=int64)"},metadata:{}}]});
 function links(...cells){
-  const book={...base,cells:cells.map((c,i)=>({...c,execution_count:i+1,id:"rich-"+i}))};
+  let run=0;
+  const book={...base,cells:cells.map((c,i)=>({...c,id:"rich-"+i,
+    ...(c.cell_type==="code" ? {execution_count:++run} : {})}))};
   return review(book).checked.map(p=>[p.matrixCell,p.reportCell,p.conflict]);
 }
 
@@ -116,5 +118,80 @@ test("one cell can own both stored tables even beside a competing matrix",()=>{
   for(const bad of [vectors.replace("...","... ..."),vectors.replace("...","text"),vectors.replace("1, 1]","...]"),
     vectors.replace("1, 1]", "1, ".repeat(4100)+"1]"),vectors+"unknown run\n"]){
     assert.deepEqual(links(code(definitions+logs+display,bad+text)),[]);
+  }
+});
+
+test("only explicit metric imports and one display-name attribute are transparent",()=>{
+  const imports="from sklearn.metrics import (classification_report, average_precision_score,\n"+
+    "  confusion_matrix, ConfusionMatrixDisplay,)\n";
+  const src=imports+"print(classification_report(y_test, pred, target_names=breast_cancer.target_names))";
+  assert.deepEqual(links(M,code(src,r)),[[1,2,false]]);
+  assert.deepEqual(links(M,{...M,source:imports,outputs:[]},R),[[1,3,false]]);
+  for(const name of ["average_precision_score","ConfusionMatrixDisplay"]){
+    assert.deepEqual(links(code(M.source.replace("pred",name),m),code(R.source.replace("pred",name),r)),[]);
+    assert.deepEqual(links(M,code(src.replace(name,name+" as pred"),r)),[]);
+  }
+  for(const name of ["dataset.target_names()","dataset.labels","dataset.targets.target_names",
+    "get_data().target_names","dataset.target_names[0]","class.target_names"]){
+    assert.deepEqual(links(M,code(src.replace("breast_cancer.target_names",name),r)),[],name);
+  }
+});
+
+test("dashed headings and a local class list must describe the next table",()=>{
+  const bind="class_names = list(validation_generator.class_indices.keys())";
+  const call="print(classification_report(y_test, pred, target_names=class_names))";
+  const src="print('\\n--- Classification Report ---')\n"+bind+"\n"+call;
+  const output="--- Classification Report ---\n"+r;
+  const mat=code("print('--- Confusion Matrix ---')\n"+M.source,"--- Confusion Matrix ---\n"+wrong);
+  assert.deepEqual(links(code(src,output),mat),[[2,1,true]]);
+  assert.deepEqual(links(mat,code(bind+"\nrep = "+call.slice(6,-1)+"\nprint(rep)",r)),[[1,2,true]]);
+  assert.deepEqual(links(code(src+"\n"+mat.source,output+mat.outputs[0].text)),[[1,1,true]]);
+  assert.deepEqual(links(code(src,output.replace("Report","Report 2")),mat),[]);
+  for(const title of ["--- Confusion Matrix ---","-- Classification Report ---","--- Model B Classification Report ---"]){
+    assert.deepEqual(links(code(src.replace("--- Classification Report ---",title),
+      output.replace("--- Classification Report ---",title)),mat),[]);
+  }
+  for(const bad of [src.replace("validation_generator","pred"),src.replace("validation_generator","class_names"),
+    src.replace("validation_generator","get_generator()"),src.replace("keys()","values()"),
+    src.replace("keys()","keys(change())"),src.replace("list(","sorted("),src.replace("class_names =","pred ="),
+    src.replace("target_names=class_names","target_names=old"),src.replace(bind,bind+"\n"+bind),
+    src.replace(bind,bind+"\ny_test = replaced"),src.replace(call,R.source)]){
+    assert.deepEqual(links(code(bad,output),mat),[],bad);
+  }
+});
+
+test("each named score needs the same operands, position, label and averaging mode",()=>{
+  const accuracy="acc = accuracy_score(y_test, pred)";
+  const f1="f1_macro = f1_score(y_test, pred, average='macro')";
+  const showAcc="print('Accuracy:', acc)",showF1="print('F1 Score (macro):', f1_macro)";
+  const src=[accuracy,f1,"rep = "+report,showAcc,showF1,"print('Classification Report:')","print(rep)"].join("\n");
+  const text="Accuracy: 0.8\nF1 Score (macro): 0.78\nClassification Report:\n"+r;
+  assert.deepEqual(links(code(src,text),M),[[2,1,false]]);
+  assert.deepEqual(links(code(M.source,wrong),code(src,text)),[[1,2,true]]);
+  assert.deepEqual(links(M,code(src.replaceAll("macro","weighted"),text.replace("macro","weighted"))),[[1,2,false]]);
+  for(const bad of [src.replace(f1,f1.replace("pred","other")),src.replace(f1,f1.replace("y_test","y_val")),
+    src.replace(f1,f1.replace("'macro'","get_average()")),src.replace(f1,f1.replace("'macro'","'micro'")),
+    src.replace("average=","labels="),src.replace("acc =","pred ="),src.replace("f1_macro =","acc ="),
+    src.replace(showAcc,showF1),src.replace(showF1,showAcc),src.replace(showF1,"print('F1 Score (macro):', old)"),
+    src.replace(showAcc,"pred = predict(X)\n"+showAcc),src.replace(showF1,""),src.replace(f1,"")]){
+    assert.deepEqual(links(M,code(bad,text)),[],bad);
+  }
+  for(const bad of [text.replace("0.8","NaN"),text.replace("0.78","1.1"),text.replace("macro","weighted"),
+    text.replace(": 0.8",":  0.8"),text.replace(": 0.78",": \r0.78"),
+    text.replace("Accuracy: 0.8\n",""),text.replace("0.8\n","0.8\nold run\n")]){
+    assert.deepEqual(links(M,code(src,bad)),[]);
+  }
+  assert.deepEqual(links(M,code(src.replace("F1 Score","Precision"),text.replace("F1 Score","Precision"))),[]);
+  assert.deepEqual(links(M,code(src.replace(showAcc+"\n"+showF1,showF1+"\n"+showAcc),
+    text.replace("Accuracy: 0.8\nF1 Score (macro): 0.78","F1 Score (macro): 0.78\nAccuracy: 0.8"))),[]);
+});
+
+test("the alternate confusion matrix caption must stand alone",()=>{
+  const markdown=source=>({cell_type:"markdown",metadata:{},source});
+  for(const text of ["Or a confusion matrix","Or the confusion matrix:","OR CLASSIFICATION REPORT"]){
+    assert.deepEqual(links(R,markdown(text),M),[[3,1,false]]);
+  }
+  for(const text of ["Or a confusion matrix for fold 2","Or a confusion matrix\nModel B","Or a new confusion matrix:"]){
+    assert.deepEqual(links(R,markdown(text),M),[]);
   }
 });

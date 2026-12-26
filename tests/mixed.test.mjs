@@ -71,3 +71,34 @@ test("late imports, hidden scalar logs and delayed result type changes",()=>{
     code("cm = confusion_matrix(y_test,pred)"),code("rep = classification_report(y_test,pred)"),
     code("print(cm)",...m.outputs),code("print(rep)",...r.outputs)),[]);
 });
+test("recognize warnings surrounding one complete report and reject intrusions",()=>{
+  const text=r.outputs[0].text;
+  const err=stream(warning,"stderr");
+  const newer=stream(warning.replace("Precision and F-score are","Precision is")
+    .replace("msg_start",'f"{metric.capitalize()} is"'),"stderr");
+  assert.equal(check(zero,code(r.source,err,stream(text),err))[0].link.warning,true);
+  assert.equal(check(zero,code(r.source,stream(text),newer))[0].link.warning,true);
+  assert.deepEqual(check(zero,code(r.source,err,stream(text),stream("runtime error","stderr"))),[]);
+  assert.deepEqual(check(zero,code(r.source,stream(text.slice(0,6)),err,stream(text.slice(6)))),[]);
+});
+test("metric definitions across languages, separate predictions and reassignment",()=>{
+  const ref=code("cm = confusion_matrix(y_test, pred)");
+  const another=code("print(confusion_matrix(y_train, train_pred))",...m.outputs);
+  const a={cell_type:"markdown",source:"## 混同行列の評価\n[[TN, FP],[FN, TP]]"};
+  const b={cell_type:"markdown",source:"## 適合率(precision)・再現率(recall)\n- P の率 (15 / 20 = 0.75)"};
+  const cells=[ref,code("print(cm)",...m.outputs),another,a,b,code("from sklearn.metrics import classification_report"),r];
+  assert.deepEqual(check(...cells).map(p=>[p.matrixCell,p.reportCell]),[[2,7]]);
+  for(const barrier of [code("pred = new_pred"),{...a,source:a.source+"\n## Next dataset"},
+    {...b,source:"### 訓練モデルの変更"},code("pred[:] = y_train")]){
+    const cut=cells.slice();
+    cut.splice(3,0,barrier);
+    assert.deepEqual(check(...cut),[]);
+  }
+});
+test("a terminal shape-indexed plot may label matrix counts",()=>{
+  const source=src.replace("imshow(cm)","imshow(cm, cmap='Blues')").replace("plt.show()",
+    "for i in range(cm.shape[0]):\n    for j in range(cm.shape[1]):\n"+
+    "        plt.text(j, i, cm[i, j], ha='center', va='center', color='red')\nplt.show()");
+  assert.equal(check(r,code(source,...m.outputs,png))[0].link.figure,true);
+  assert.deepEqual(check(r,code(source.replace("cm[i, j]","other[i, j]"),...m.outputs,png)),[]);
+});

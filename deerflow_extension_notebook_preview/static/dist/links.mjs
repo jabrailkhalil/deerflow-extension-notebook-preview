@@ -1,11 +1,13 @@
 // A deliberately small grammar for saved Python cells. Bind calls to output
 // positions, never to the values of the metrics. Do not execute input code.
+const metricNames=new Set(("confusion_matrix classification_report accuracy_score recall_score " +
+  "precision_score f1_score roc_auc_score average_precision_score ConfusionMatrixDisplay").split(" "));
 const keywords = new Set(("False None True and as assert async await break class continue " +
   "def del elif else except finally for from global if import in is lambda nonlocal " +
-  "not or pass raise return try while with yield print round metrics skmetrics sklearn confusion_matrix classification_report " +
-  "accuracy_score recall_score precision_score f1_score roc_auc_score").split(" "));
-const variable = s=>/^[A-Za-z_]\w{0,99}$/.test(s) && !keywords.has(s);
+  "not or pass raise return try while with yield print round list metrics skmetrics sklearn").split(" "));
+const variable = s=>/^[A-Za-z_]\w{0,99}$/.test(s) && !keywords.has(s) && !metricNames.has(s);
 const score = /^(?:accuracy|precision|recall|f1)_score\(\s*(\w+)\s*,\s*(\w+)\s*\)$/;
+const averaged=/^(?:precision|recall|f1)_score\(\s*(\w+)\s*,\s*(\w+)\s*,\s*average\s*=\s*(['"])(macro|micro|weighted)\3\s*\)$/;
 const scalar = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const metric = /^(?:(?:metrics|skmetrics|sklearn\.metrics)\.)?(confusion_matrix|classification_report)\s*\(\s*(\w+)\s*,\s*(\w+)\s*([,\s][\s\S]*|)\)$/;
 const imported=/^from\s+sklearn\.metrics\s+import\s+(.+)$/;
@@ -63,7 +65,11 @@ function tableCall(s) {
           const labels=value.slice(1,-1).trim().replace(/,\s*$/,"").split(",").map(s=>s.trim());
           if(!labels.every(s=>/^(['"])[^'"\\]{1,96}\1$/.test(s)))return;
           item.names=labels.map(s=>s.slice(1,-1));
-        }else if(!variable(value) && !(value.endsWith(".classes_") && variable(value.slice(0,-9))))return;
+        }else{
+          const ref=/^(\w+)(?:\.(?:classes_|target_names))?$/.exec(value);
+          if(!ref || !variable(ref[1]))return;
+          item.nameSource=value;
+        }
       }else if(key!=="zero_division" || !/^[01]$/.test(value))return;
     }
   }
@@ -81,7 +87,7 @@ function metricImport(line){
   if(!from)return false;
   const src=from[1], wrapped=src.startsWith("(") && src.endsWith(")");
   const names=(wrapped ? src.slice(1,-1).trim().replace(/,$/,"") : src).split(",");
-  return names.every(s=>/^(?:confusion_matrix|classification_report|accuracy_score|precision_score|recall_score|f1_score|roc_auc_score)$/.test(s.trim()));
+  return names.every(s=>metricNames.has(s.trim()));
 }
 function matches(call,block){
   return block && typeof block!=="string" && !!block.matrix===call.matrix &&
@@ -176,20 +182,21 @@ export function describe(source,trace,expression=false) {
   const writes=new Set(),prep=preparation(lines,writes);
   if(!prep || !lines.length)return;
   const prepared=!!prep.predicted;
-  let index=0,scoreArgs,logs=0,write,operands,label,accuracy,matrix,vectors=0,auc=false;
+  let index=0,scoreArgs,logs=0,write,operands,label,matrix,vectors=0,auc=false;
+  let names,generator,multiple=false;
   let model=prep.model;
-  const records=[],pending=new Map(),counts=new Map();
+  const records=[],pending=new Map(),counts=new Map(),scores=[];
   function sameInputs(args){
     if(operands && args!==operands)return false;
     const [a,b]=args.split(",");
     if(!variable(a) || !variable(b) || a===b || (prepared && b!==prep.predicted) ||
-       writes.has(a) || (!prepared && writes.has(b)))return false;
+       writes.has(a) || (!prepared && writes.has(b)) || a===generator || b===generator)return false;
     operands=args;
     return true;
   }
   function printed(s){
     if(!s)return true;
-    const h=heading.exec(s);
+    const h=heading.exec(s.replace(/^--- (Confusion Matrix|Classification Report) ---$/i,"$1"));
     if(!h || label || trace[index++]!==s)return false;
     if(h[1]){
       const name=h[1].toLowerCase();
@@ -199,12 +206,12 @@ export function describe(source,trace,expression=false) {
     label=h[2].toLowerCase();
     return true;
   }
-  function acceptScore(args,prefix="",digits){
+  function acceptScore(args,prefix="",digits,exact=false){
     const value=trace[index++];
     if(typeof value!=="string" || (prefix && !value.startsWith(prefix+" ")) ||
        (args && !sameInputs(args)))return false;
     const text=value.slice(prefix.length).trim();
-    if(!scalar.test(text) || !Number.isFinite(Number(text)) ||
+    if((exact && prefix && value!==prefix+" "+text) || !scalar.test(text) || !Number.isFinite(Number(text)) ||
        (args && (Number(text)<0 || Number(text)>1)) ||
        (digits && (!/^[01]\.\d{1,6}$/.test(text) || text.length>digits+2)))return false;
     logs++;
@@ -215,6 +222,12 @@ export function describe(source,trace,expression=false) {
     const ref=/^(\w+)\[\s*([01])\s*,\s*([01])\s*\]$/.exec(s);
     if(ref && matrix && ref[1]===matrix.dest && matrix.block.n===2)
       return matrix.block.matrix[ref[2]][ref[3]];
+  }
+  // Only a report using this exact local name can consume the class list.
+  function useTable(call){
+    if(!sameInputs(call.args) || (names && call.nameSource!==names))return false;
+    names=undefined;
+    return true;
   }
   if(expression){
     // Jupyter displays only the last expression. A local assignment must
@@ -237,22 +250,35 @@ export function describe(source,trace,expression=false) {
     const assign=binding.exec(line);
     if(assign){
       const [,dest,rhs]=assign,call=tableCall(rhs);
-      if(!variable(dest) || writes.has(dest) || operands?.split(",").includes(dest) || accuracy || (label && !call))return;
+      if(!variable(dest) || writes.has(dest) || operands?.split(",").includes(dest) || generator===dest)return;
       writes.add(dest);
       if(call){
-        if(!sameInputs(call.args) || records.length+pending.size>=2)return;
+        if(!useTable(call) || records.length+pending.size>=2)return;
         write=dest;
         pending.set(dest,call);
         continue;
       }
-      const stat=score.exec(rhs);
-      if(stat && rhs.startsWith("accuracy_score(") && !pending.size && sameInputs(stat[1]+","+stat[2])){
-        accuracy=dest;
+      const classes=/^list\(\s*(\w+)\.class_indices\.keys\(\)\s*\)$/.exec(rhs);
+      if(classes){
+        if(generator || pending.size || scores.length || (label && label!=="classification report") ||
+           !variable(classes[1]) || writes.has(classes[1]) || operands?.split(",").includes(classes[1]))return;
+        names=dest;
+        generator=classes[1];
+        continue;
+      }
+      if(label || names || pending.size)return;
+      const stat=score.exec(rhs) || averaged.exec(rhs);
+      if(stat){
+        const kind=rhs.split("_",1)[0],average=stat[4];
+        if(!sameInputs(stat[1]+","+stat[2]) || scores.length>=4 ||
+           scores.some(s=>s.kind===kind && s.average===average))return;
+        scores.push({dest,kind,average});
+        if(scores.length>1)multiple=true;
         scoreArgs=operands;
         continue;
       }
       const n=entry(rhs);
-      if(n===undefined || pending.size || counts.size>=4)return;
+      if(n===undefined || scores.length || counts.size>=4)return;
       counts.set(dest,n);
       continue;
     }
@@ -261,7 +287,7 @@ export function describe(source,trace,expression=false) {
     let body=print[1],prefix="";
     const text=literal(body);
     if(text!==undefined || !body){
-      if(!printed(text))return;
+      if((text && scores.length) || !printed(text))return;
       continue;
     }
     const first=/^((['"])[^'"]*\2)\s*,\s*(.+)$/.exec(body);
@@ -270,14 +296,21 @@ export function describe(source,trace,expression=false) {
       if(prefix===undefined)return;
       body=first[3];
     }
-    if(accuracy){
-      if(body===accuracy){
-        if((prefix && !/^accuracy(?: score)?\s*:?$/i.test(prefix)) || !acceptScore(scoreArgs,prefix))return;
+    // Consume named scores in assignment order. Never use a matching score
+    // value to decide which table or variable a line belongs to.
+    if(scores.length){
+      const {dest,kind,average}=scores.shift();
+      if(body===dest){
+        if(multiple || kind!=="accuracy"){
+          const title=/^(accuracy|precision|recall|f1)(?: score)?(?: \((macro|micro|weighted)\))?:$/i.exec(prefix);
+          if(!title || first[1].slice(1,-1)!==prefix ||
+             title[1].toLowerCase()!==kind || title[2]?.toLowerCase()!==average)return;
+        }else if(prefix && !/^accuracy(?: score)?\s*:?$/i.test(prefix))return;
+        if(!acceptScore(scoreArgs,prefix,undefined,multiple || kind!=="accuracy"))return;
       }else{
-        if(first || !formattedAccuracy(body,accuracy,trace[index++]))return;
+        if(first || kind!=="accuracy" || !formattedAccuracy(body,dest,trace[index++]))return;
         logs++;
       }
-      accuracy=undefined;
       continue;
     }
     const rounded=/^round\(\s*(accuracy_score|roc_auc_score)\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*,\s*([1-6])\s*\)$/.exec(body);
@@ -309,7 +342,7 @@ export function describe(source,trace,expression=false) {
       continue;
     }
     const call=pending.size ? pending.get(body) : tableCall(body);
-    if(!call || !sameInputs(call.args) || !printed(prefix) ||
+    if(!call || !useTable(call) || !printed(prefix) ||
        (label && (label==="confusion matrix")!==call.matrix))return;
     const block=trace[index++];
     if(!matches(call,block) || (block.matrix && block.raw.startsWith("array(")) ||
@@ -319,7 +352,7 @@ export function describe(source,trace,expression=false) {
     label=undefined;
     records.push({block,args:call.args,api:call.api,model});
   }
-  if(pending.size || counts.size || label || accuracy || vectors===1 || (!!prep.proba!==auc) ||
+  if(pending.size || counts.size || label || scores.length || names || vectors===1 || (!!prep.proba!==auc) ||
      index!==trace.length || records.length>2 || (!records.length && (prepared || logs!==1)))return;
   return {records,prepared,scoreArgs,write,writes:[...writes]};
 }
@@ -327,7 +360,8 @@ export function describe(source,trace,expression=false) {
 // Only cross an ordinary metric heading. Free prose may announce another
 // test split, dataset or model, even though Markdown itself does not run.
 export function isMetricHeading(text){
-  return typeof text==="string" && text.length<=256 &&
+  if(typeof text!=="string" || text.length>256)return false;
+  return /^(?:or (?:a |the )?)?(?:confusion matrix|classification report)[: ]*$/i.test(text.trim()) ||
     /^(?:#{1,6}\s*)?(?:\d{1,3}[.)]\s+)?(?:classification (?:metrics|report)|confusion matrix|metrics|evaluation|results|model evaluation|classification results|calculating accuracy metrics)?[ :]*$/i.test(text.trim());
 }
 

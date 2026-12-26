@@ -91,11 +91,30 @@ export function displays(source,trace,expression,history,index,run){
   return plan;
 }
 
+// Glossaries may illustrate the four binary outcomes or define metrics in
+// multiple languages. Only fixed topic headings and math/list lines qualify.
+// Markdown and any reference URLs stay inert; none are followed or rendered.
+function glossary(text){
+  if(/[\p{Cf}\u2028\u2029<>]|(?:model|test|split|train|fold|valid|predictor|experiment|モデル|学習|検証|比較|分割|訓練|テスト|データ|次の|別の|変更)/iu.test(text))return false;
+  const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(!lines.length || lines.length>32)return false;
+  const header=/^#{1,6}\s+(?:(?:understanding (?:the )?|plot )?confusion matrix(?:\s*\^+)?|混同行列(?:の評価)?|(?:(?:precision|recall|f1[- ]score|適合率|再現率|F値)(?:\((?:precision|recall|f1-score)\))?[・, &/]{0,3}){1,3})$/i;
+  if(!header.test(lines[0]))return false;
+  const body=lines.slice(1);
+  if(/^\[\[(?:TN,FP|TP,FN)\],\[(?:FN,TP|FP,TN)\]\]$/.test(body.join("").replace(/[ `]/g,"")))return true;
+  if(body.length===1 && /^\[Confusion Matrix[\w &\[\]:-]{1,90}\]\(https:\/\/[a-z0-9./_-]{1,200}\)$/i.test(body[0]))return true;
+  return body.every(line=>header.test(line) ||
+    /^(?:[-*]\s+|`)(?:[\p{Script=Han}\p{Script=Hiragana}、。FTPN値 0-9 .,*=（）()+/%`-]+)$/u.test(line) &&
+    /[=/%]/.test(line) && /\d/.test(line));
+}
+
 // An explicit backward reference to the matrix may span a short explanatory
 // paragraph. No Markdown headings, links, code, new experiments or splits.
 export function caption(text,last){
   if(isMetricHeading(text))return true;
-  if(!text || !last?.row?.block.matrix || text.length>384)return false;
+  if(!text || !last?.row?.block.matrix || text.length>1536)return false;
+  if(glossary(text))return true;
+  if(text.length>384)return false;
   const prose=text.trim();
   return /^(?:(?:the )?(?:above|previous|preceding) confusion matrix|(?:as )?shown in the confusion matrix above)\b/i.test(prose) &&
     /^[a-z0-9 ,.%()+/=!-]+$/i.test(prose) &&
@@ -137,8 +156,8 @@ export function warningText(text){
   const lines=text.replaceAll("\r\n","\n").trimEnd().split("\n");
   if(lines.length%2 || lines.length>12)return false;
   for(let i=0;i<lines.length;i+=2){
-    if(!/^[\w. :/\\-]{0,512}sklearn[\\/]metrics[\\/]_classification\.py:\d{1,6}: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0\.0 in labels with no predicted samples\. Use \x60zero_division\x60 parameter to control this behavior\.$/.test(lines[i]) ||
-      !/^  _warn_prf\(average, modifier, msg_start, len\(result\)\)$/.test(lines[i+1]))return false;
+    if(!/^(?:[\w. :/\\-]{0,512}[\\/])?sklearn[\\/]metrics[\\/]_classification\.py:\d{1,6}: UndefinedMetricWarning: Precision (?:and F-score are|is) ill-defined and being set to 0\.0 in labels with no predicted samples\. Use \x60zero_division\x60 parameter to control this behavior\.$/.test(lines[i]) ||
+      !/^  _warn_prf\(average, modifier, (?:msg_start|f"\{metric\.capitalize\(\)\} is"), len\(result\)\)$/.test(lines[i+1]))return false;
   }
   return true;
 }
@@ -156,17 +175,23 @@ export function beforePlot(source,item,join){
   if(start<2 || lines.at(-1)!=="plt.show()")return;
   const prefix=lines.splice(0,start).join("\n");
   const matrix=lines.find(s=>s.startsWith("plt.imshow("));
-  const name=/^plt\.imshow\((\w+)\)$/.exec(matrix)?.[1];
+  const name=/^plt\.imshow\((\w+)(?:,\s*cmap=(['"])[a-zA-Z0-9_]{1,32}\2)?\)$/.exec(matrix)?.[1];
   if(!name || !variable(name))return;
   const program=statements(prefix);
   if(!program?.some(s=>{const a=binding.exec(s);return a && a[1]===name && tableCall(a[2])?.matrix;}))return;
   const literal=/^plt\.(?:title|xlabel|ylabel)\((['"])[a-zA-Z _-]{1,60}\1\)$/;
-  const loop=["for i in range(len("+name+")):","    for j in range(len("+name+")):",
-    "        plt.text(j, i, "+name+"[i][j], ha='center', va='center')"];
+  const loop=(a,b,c)=>{
+    if(!a || !b || !c)return false;
+    const lens=a==="for i in range(len("+name+")):" && b==="    for j in range(len("+name+")):";
+    const shape=a==="for i in range("+name+".shape[0]):" && b==="    for j in range("+name+".shape[1]):";
+    const prefix="        plt.text(j, i, "+name;
+    return (lens || shape) && c.startsWith(prefix) &&
+      /^(?:\[i\]\[j\]|\[i, j\]), ha='center', va='center'(?:, color='[a-zA-Z]{1,20}')?\)$/.test(c.slice(prefix.length));
+  };
   for(let i=0;i<lines.length-1;i++){
     const s=lines[i];
     if(s===matrix || s==="plt.figure()" || s==="plt.colorbar()" || literal.test(s))continue;
-    if(!loop.every((l,j)=>lines[i+j]===l))return;
+    if(!loop(s,lines[i+1],lines[i+2]))return;
     i+=2;
   }
   return prefix;

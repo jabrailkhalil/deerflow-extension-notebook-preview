@@ -202,10 +202,11 @@ function collect(cell,index,out,budget,history,source,scope){
     if(failed)break;
     const stream=item?.output_type==="stream" && item.name==="stdout";
     if(!stream) {
+      if(plain && (j===0 || j===items.length-1) && item?.output_type==="stream" &&
+         item.name==="stderr" && warningText(join(item.text,8192))){
+        warning=true;continue;
+      }
       if(plain && j===items.length-1 && raw){
-        if(item?.output_type==="stream" && item.name==="stderr" && warningText(join(item.text,8192))){
-          warning=true;continue;
-        }
         const prefix=beforePlot(source,item,join);
         if(prefix){source=prefix;figure=true;continue;}
       }
@@ -301,7 +302,7 @@ export function review(book) {
     if(!cell || !["code","markdown","raw"].includes(cell.cell_type))throw new TypeError("Invalid cell");
     recent=recent.filter(step=>i+1-step.index<=horizon);
     if(cell.cell_type==="markdown" && cell.execution_count==null && !cell.outputs?.length &&
-       caption(join(cell.source,384),recent.at(-1)))continue;
+       caption(join(cell.source,1536),recent.at(-1)))continue;
     const code=cell.cell_type==="code";
     const source=code ? join(cell.source,32768) : null;
     const order=cell.execution_count;
