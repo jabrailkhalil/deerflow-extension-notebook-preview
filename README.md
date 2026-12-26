@@ -121,15 +121,17 @@ for both builds.
 ## Install from source
 
 In a configured DeerFlow checkout, use the absolute path to this extension.
-The Gateway needs Python 3.12+ and a host with browser preview support.
+The Gateway needs Python 3.12+. The local comparison page uses the workspace
+page API. Opening a chat artifact also requires the artifact preview API.
 
 ```sh
 cd backend
 uv run deerflow extensions install /path/to/deerflow-extension-notebook-preview --yes
 ```
 
-Restart the Gateway and refresh the browser. Open an `.ipynb` artifact with saved
-outputs. A code cell and its plot should appear together. A notebook saved
+Restart the Gateway and refresh the browser. Open **Notebook Replay** and
+select two saved notebooks. On compatible hosts, also open an `.ipynb` artifact
+with saved outputs. A code cell and its plot should appear together. A notebook saved
 without outputs shows the cell sources only. To disable the viewer, set
 `config.enabled` to `false` for this plugin and restart the Gateway.
 

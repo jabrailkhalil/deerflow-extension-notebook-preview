@@ -99,6 +99,26 @@ test("category leaders can flip or tie without moving either series peak", async
   assert.doesNotMatch(JSON.stringify(report),/giraffes|orangutans|monkeys|Zoo|before|after/);
 });
 
+test("category and peak decisions are reversible across both equality boundaries", async () => {
+  const original=chart(zooBars(),grouped);
+  for (let value=0; value<=35; value++) {
+    const updated=chart(zooBars(value),grouped);
+    // The competing zoo has 14 orangutans. The competing bar in LA has 29 monkeys.
+    const winners=value<14 ? [0] : value===14 ? [0,1] : [1];
+    const maxima=value<29 ? [2] : value===29 ? [1,2] : [1];
+    for (const reverse of [false,true]) {
+      const {chart:c}=await (reverse ? row(updated,original) : row(original,updated));
+      const pair=(a,b)=>reverse ? [b,a] : [a,b];
+      const category=c.leaders.rows[1];
+      assert.deepEqual([category.before.at,category.after.at],pair([1],winners));
+      assert.deepEqual(c.traces[1].peaks.map(peak=>peak.at),pair([2],maxima));
+      assert.equal(c.leaders.flips,Number(value<14));
+      assert.equal(c.leaders.ties,Number(value===14));
+      assert.equal(c.kind==="changed",value>=29);
+    }
+  }
+});
+
 test("horizontal grouped bars distinguish broken and changed ties from outright flips", async () => {
   const bars=values=>chart(values.map((x,i)=>({type:"bar",orientation:"h",name:"Team "+i,
     x,y:["a","b","c","d","e"]})),{barmode:"group",xaxis:{type:"linear"},yaxis:{type:"category"}});
