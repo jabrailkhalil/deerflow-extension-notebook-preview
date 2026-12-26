@@ -17,10 +17,11 @@ import zipfile
 
 wheel = Path(sys.argv[1])
 dist = distribution("deerflow-extension-notebook-preview")
-assert dist.version == "0.5.0"
+assert dist.version == "0.6.0.dev0"
 with zipfile.ZipFile(wheel) as archive:
     names = {p for p in archive.namelist() if p.startswith("deerflow_extension_notebook_preview/") and not p.endswith("/")}
     assert "deerflow_extension_notebook_preview/static/dist/replay.mjs" in names
+    assert "deerflow_extension_notebook_preview/static/dist/workspace.mjs" in names
     for name in sorted(names):
         installed = dist.locate_file(name).resolve()
         assert installed.is_relative_to(Path(sys.prefix).resolve()), installed
@@ -59,6 +60,15 @@ trap cleanup EXIT
 for _ in {1..100}; do
   if curl --max-time 5 -fs http://127.0.0.1:8001/health >/dev/null &&
      curl --max-time 30 -s http://127.0.0.1:3000/api/plugins >/dev/null; then
+    node --input-type=module < "$probe/workspace.mjs"
+    # Keep page support distinct from the artifact panel release requirement.
+    # Only diagnose this known old contract early, never infer a pass from source.
+    if [[ "$DEERFLOW_HOST_SHA" == "58fc5bd5b8e6ea46538e9481ba06ca2a46e14e2a" ]] &&
+       [[ -f src/core/extensions/contracts.ts ]] &&
+       ! grep -qw artifactPreviews src/core/extensions/contracts.ts; then
+      echo "UNSUPPORTED_PANEL: DeerFlow 2.2.0 has no artifactPreviews API. Local Replay passed." >&2
+      exit 1
+    fi
     node --input-type=module < "$probe/replay.mjs"
     exit 0
   fi

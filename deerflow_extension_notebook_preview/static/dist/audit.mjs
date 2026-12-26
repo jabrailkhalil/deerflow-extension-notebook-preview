@@ -324,6 +324,8 @@ export function summary(result) {
     rows:result.rows.map(({cell, other, sourceSame, changed, images, pngOnly, samePrior, error, hasOutput, missing, limited, impact, chart, metrics}) =>
       ({cell, other, sourceSame, changed, images, pngOnly, samePrior, error, hasOutput, missing, limited,
         ...(impact ? {impact:impact.kind} : {}), ...(chart ? {chart:chart.kind} : {}),
+        ...(chart?.leaders ? {categories:chart.leaders.total, leadChanges:chart.leaders.flips,
+          tieChanges:chart.leaders.ties} : {}),
         ...(metrics ? {measurements:metrics.length} : {})})),
   };
 }

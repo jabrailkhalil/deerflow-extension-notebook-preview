@@ -162,6 +162,23 @@ export const theme = `
   color:var(--ink); background:var(--bg); border-radius:6px; margin:4px 6px 6px 0; }
 .nb .sensitivity input:focus-visible { outline:2px solid var(--accent); }
 .nb .sensitivity output { font-weight:650; }
+.nb [data-leaders] { --tone:var(--green); padding:12px 15px; overflow-wrap:anywhere; border-top:1px solid var(--line); }
+.nb [data-leaders=changed], .nb [data-leader-row=changed] { --tone:var(--red); }
+.nb [data-leaders=tie], .nb [data-leader-row=tie] { --tone:var(--amber); }
+.nb [data-leaders] > div { display:flex; flex-wrap:wrap; align-items:center;
+  justify-content:space-between; gap:4px 12px; }
+.nb [data-leaders] strong { font-size:16px; }
+.nb [data-leaders] span { padding:3px 10px; border-radius:20px; font-size:12px;
+  color:var(--tone); background:color-mix(in srgb,var(--tone) 9%,var(--bg)); }
+.nb [data-leaders] table { width:100%; table-layout:fixed; border-collapse:collapse; margin-top:5px;
+  font-size:13px; font-variant-numeric:tabular-nums; }
+.nb [data-leaders] :is(th,td) { text-align:start; vertical-align:top; padding:6px 9px; }
+.nb [data-leaders] :is([scope=col],caption) { font-size:12px; color:var(--muted); }
+.nb [data-leaders] caption { caption-side:bottom; padding-top:5px; }
+.nb [data-leader-row] { border-top:1px solid var(--line); }
+.nb [data-leader-row]:not([data-leader-row=stable]) { background:color-mix(in srgb,var(--tone) 6%,var(--bg)); }
+.nb [data-leader-row]:not([data-leader-row=stable]) :is(th small,[data-after]) { color:var(--tone); }
+.nb [data-leaders] [data-others]:empty { display:none; }
 .nb .native-data { padding:13px 15px; border-top:1px solid var(--line); background:var(--soft); overflow-wrap:anywhere; }
 .nb .native-data strong { font-size:16px; color:var(--accent); display:block; }
 .nb .native-data[data-native=changed] strong, .nb [data-trial=changed] { color:var(--red); }
@@ -179,6 +196,8 @@ export const theme = `
 .nb .native-data input { width:13em; }
 .nb .native-data output { font-size:13px; font-weight:650; }
 @container (width < 520px) {
+  .nb [data-leaders] { padding:10px 8px; }
+  .nb [data-leaders] :is(th,td) { padding:5px 3px; font-size:12px; }
   .nb .readings { grid-template-columns:1fr; }
   .nb .readings b { font-size:14px; }
   .nb .compare-pair { grid-template-columns:minmax(0,1fr); gap:10px; }

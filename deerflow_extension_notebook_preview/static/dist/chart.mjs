@@ -128,8 +128,40 @@ function peak(values) {
   return {value, at:values.flatMap((v,i)=>v===value?[i]:[])};
 }
 
-// The sole automatic question is about argmax within each stored series.
-// A transfer of the maximum isn't evidence that the author changed a claim.
+// Compare series at a shared category, independently of each series' peak.
+// Only direct, grouped bars on a single category/value axis pair qualify.
+function categoryLeaders({layout,data}, traces, equal) {
+  if (traces.length<2 || layout.barmode!=="group" ||
+      !only(layout,["barmode","xaxis","yaxis","title","font","autosize","height","width",
+        "margin","showlegend","legend","paper_bgcolor","plot_bgcolor","bargap","bargroupgap"])) return;
+  const orientation=data[0].orientation ?? "v";
+  if (!data.every(s=>s.type==="bar" && (s.orientation ?? "v")===orientation &&
+      (s.xaxis ?? "x")==="x" && (s.yaxis ?? "y")==="y" &&
+      only(s,["name","type","orientation","xaxis","yaxis","visible","marker","showlegend","text"]))) return;
+  const plainAxis=(axis={},type)=>only(axis,["type","title","autorange","range","showgrid","zeroline"]) &&
+    (axis.type===undefined || axis.type===type) &&
+    (axis.autorange===true || (axis.autorange===undefined && axis.range===undefined));
+  const horizontal=orientation==="h";
+  if (!plainAxis(horizontal?layout.yaxis:layout.xaxis,"category") ||
+      !plainAxis(horizontal?layout.xaxis:layout.yaxis,"linear")) return;
+  const keys=traces[0].keys;
+  if (!keys.every(label) || !traces.every(s=>equal(keys,s.keys) &&
+      [s.before,s.after].every(values=>values.every(v=>Math.abs(v)<=Number.MAX_SAFE_INTEGER)))) return;
+
+  let flips=0, ties=0;
+  const rows=keys.map((_,index)=>{
+    const before=peak(traces.map(s=>s.before[index]));
+    const after=peak(traces.map(s=>s.after[index]));
+    const kind=equal(before.at,after.at) ? "stable" :
+      before.at.length===1 && after.at.length===1 ? "changed" : "tie";
+    if (kind==="changed") flips++;
+    if (kind==="tie") ties++;
+    return {index,kind,before,after};
+  });
+  return {kind:flips?"changed":ties?"tie":"stable", total:rows.length, changed:flips+ties, flips, ties, rows};
+}
+
+// Neither kind of maximum establishes what the notebook author intended.
 export function compareCharts(a,b,equal,budget) {
   const left=find(a),right=find(b);
   if (!left.length && !right.length) return;
@@ -175,7 +207,8 @@ export function compareCharts(a,b,equal,budget) {
   const raster = hasRaster ? a.outputs[i].data[png]!==b.outputs[i].data[png] : null;
   const font = spec => source==="plotly" ? spec.layout?.font?.size : spec.config?.axis?.labelFontSize;
   const resized=font(a.outputs[i].data[mime])!==font(b.outputs[i].data[mime]);
-  return {source,output:i+1,traces,raster,kind:changed?"changed":drift?"stable":
+  const leaders=source==="plotly" && categoryLeaders(x.contract,traces,equal);
+  return {source,output:i+1,traces,raster,...(leaders?{leaders}:{}),kind:changed?"changed":drift?"stable":
     resized || raster ? "presentation":"match"};
 }
 
@@ -245,7 +278,54 @@ export function maximumLabel(trace, side) {
   return at.slice(0,4).map(n=>trace.keys[n]).join(", ")+(at.length>4?" … +"+(at.length-4):"");
 }
 
-export function chartPanel(parent, result, t, add) {
+function leaderPanel(parent,{leaders,traces},t,add,titles) {
+  const block=add(parent,"div");
+  block.dataset.leaders=leaders.kind;
+  const title=add(block,"div");
+  add(title,"strong",t("Category leaders","各类别领先者"));
+  const count=add(title,"span",t("Changed ","有变化 "));
+  add(count,"b",leaders.changed+" / "+leaders.total).dataset.leaderCount="";
+  const table=add(block,"table");
+  table.setAttribute("aria-label",t("Highest stored values by category","各类别保存的最大值"));
+  const head=add(table,"tr");
+  for (const text of [t("Category","类别"),...titles])
+    add(head,"th",text).scope="col";
+  const limit=12;
+  let rows=leaders.rows;
+  if (rows.length>limit) {
+    rows=[...rows].sort((a,b)=>Number(a.kind==="stable")-Number(b.kind==="stable")).slice(0,limit);
+    add(table,"caption",t("Showing 12 categories, changes first.","显示 12 个类别，优先列出变化。"));
+  }
+  for (const {index,kind,before,after} of rows) {
+    const row=add(table,"tr");
+    row.dataset.leaderRow=kind;
+    row.dataset.keyIndex=String(index);
+    const key=add(row,"th");
+    key.scope="row";
+    add(key,"bdi",traces[0].keys[index]).dataset.key="";
+    if (kind==="changed") add(key,"small",t("Lead changed","领先者变更"));
+    else if (kind==="tie") add(key,"small",
+      before.at.length===1?t("New tie","出现并列"):
+      after.at.length===1?t("Tie broken","打破并列"):t("Tie changed","并列者变更"));
+    else if (after.at.length>1) add(key,"small",t("Tie","并列"));
+    for (const [side,top] of [["before",before],["after",after]]) {
+      const cell=add(row,"td");
+      const winners=add(cell,"b");
+      winners.dataset[side]="";
+      const others=add(cell,"small");
+      others.dataset.others="";
+      for (const [i,s] of traces.entries()) {
+        const group=top.at.includes(i)?winners:others;
+        if (group.childElementCount) group.append(" · ");
+        add(group,"bdi",s.name);
+        group.append(" "+s[side][index]);
+      }
+    }
+  }
+}
+
+export function chartPanel(parent, result, t, add, titles) {
+  if (result.leaders) leaderPanel(parent,result,t,add,titles);
   const block=add(parent,"div");
   block.className="native-data";
   block.dataset.native=result.kind;
@@ -280,14 +360,13 @@ export function chartPanel(parent, result, t, add) {
   const canvas=add(block,"canvas");
   canvas.dataset.plot="";
   canvas.setAttribute("role","img");
-  const disclaimer=t("Reconstructed from stored samples. Only the location of their maximum is tested, including ties.",
-    "按保存的数据重绘。只检查采样最大值所在的位置，包含并列值。");
+  const disclaimer=t("Reconstructed from stored samples. This plot marks the highest points of the selected series, including ties.",
+    "按保存的数据重绘。此图标出所选序列的最高点，包含并列值。");
   add(block,"small",disclaimer+(result.raster!==null ?
     t(" The saved PNG is a separate representation and may be stale.","已保存的 PNG 是独立表示，可能过时。"):""));
   const details=add(block,"details");
   const summary=add(details,"summary");
   const table=add(details,"table");
-  const titles=[t("Saved","已保存"),t("Local rerun","本地重跑")];
   const render=()=>{
     const s=result.traces[selector.selectedIndex];
     heading.textContent=type+" · "+labels[result.kind==="presentation" ? result.kind : s.kind];

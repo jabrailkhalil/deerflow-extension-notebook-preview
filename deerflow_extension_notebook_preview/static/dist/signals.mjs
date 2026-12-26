@@ -68,7 +68,7 @@ export function measurements(a,b) {
   return result;
 }
 
-export function metricPanel(parent, records, t, add) {
+export function metricPanel(parent, records, t, add, titles) {
   const block = add(parent,"div");
   block.className = "native-data";
   block.dataset.source = "text";
@@ -109,7 +109,7 @@ export function metricPanel(parent, records, t, add) {
     values.replaceChildren();
     r.tokens.forEach((token,i)=>{
       const col = add(values,"div");
-      add(col,"small",i ? t("Local rerun","本地重跑") : t("Saved","已保存"));
+      add(col,"small",titles[i]);
       add(col,"b",token+(r.unit ? " "+r.unit : ""));
     });
     source.textContent = t("Output "+r.output+", line "+r.line+". This tests printed values only. Rounding can hide a change. The notebook supplies no rule here.",

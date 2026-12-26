@@ -18,6 +18,10 @@ export async function answerDigest(bytes, port) {
 
 export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
   const t = (en, cn) => zh ? cn : en;
+  const firstLabel = context.localPair ? t("First notebook", "第一个笔记本") : t("Saved artifact", "已保存的文件");
+  const secondLabel = context.localPair ? t("Second notebook", "第二个笔记本") : t("Local rerun", "本地重跑结果");
+  const sides = context.localPair ? [t("First","第一个"), t("Second","第二个")] :
+    [t("Saved","已保存"), t("Local rerun","本地重跑")];
   const original = [...viewer.children];
   const input = add(viewer, "input");
   input.type = "file";
@@ -75,8 +79,8 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     const files = add(inner, "div");
     files.className = "compare-files";
     for (const [label, name] of [
-      [t("Saved artifact", "已保存的文件"), context.filename || "DeerFlow"],
-      [t("Local rerun", "本地重跑结果"), file.name],
+      [firstLabel, context.filename || "DeerFlow"],
+      [secondLabel, file.name],
     ]) {
       const col = add(files, "div");
       add(col, "small", label);
@@ -124,7 +128,7 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     add(block, "p", reasons[f.reason || f.kind]);
     if (f.rules) for (const [i, rule] of f.rules.entries()) {
       const line = add(block, "div");
-      add(line, "small", i ? t("Local rerun", "本地重跑") : t("Saved", "已保存"));
+      add(line, "small", sides[i]);
       add(line, "bdi", rule[0] + " · " + rule.slice(1).join(" "));
     }
     if (!f.values) return;
@@ -140,7 +144,7 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     const compact = new Set(all.map(short)).size === new Set(all).size;
     f.values.forEach((value, i) => {
       const col = add(numbers, "div");
-      add(col, "small", i ? t("Local rerun", "本地重跑") : t("Saved", "已保存"));
+      add(col, "small", sides[i]);
       add(col, "b", compact && short(value) !== String(value) ? "≈" + short(value) : String(value)).title = String(value);
       add(col, "span", f.outcomes[i] ? t("Yes", "是") : t("No", "否")).className = f.outcomes[i] ? "met" : "unmet";
     });
@@ -178,13 +182,23 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     };
     const figures = rows.filter(r => r.impact);
     const native = rows.filter(r => r.chart || r.metrics);
+    const groups = rows.flatMap(r => r.chart?.leaders ? [r.chart.leaders] : []);
+    const flips = groups.reduce((n, item) => n + item.flips, 0);
+    const ties = groups.reduce((n, item) => n + item.ties, 0);
     const priority = ["changed", "review", "stable", "presentation", "unknown", "match"];
     const focus = figures.some(r => ["changed", "stable", "review"].includes(r.impact.kind));
     const headline = add(result, "div");
     headline.className = "compare-head";
     if ((figures.length || native.length) && ["same","different"].includes(state)) headline.classList.add("with-plots");
-    add(headline, "h2", state === "same" && focus
-      ? t("Matching outputs, different plot records", "输出一致，但图表记录不同") : title[state]);
+    let heading = title[state];
+    if (state === "same" && focus) heading = t("Matching outputs, different plot records", "输出一致，但图表记录不同");
+    if (ties) heading = t("Category ties changed", "类别并列情况有变化");
+    if (flips) heading = t("Category leader changed", "类别领先者变更");
+    add(headline, "h2", heading);
+    if (flips || ties) {
+      add(headline,"strong",t("Lead changes · " + flips + "     Tie changes · " + ties,
+        "领先者变更 " + flips + " 项 · 并列变更 " + ties + " 项")).dataset.leaderSummary = "";
+    }
     if (comparable) {
       add(headline, "p", t(
         "Code cells matched: " + total + ". Cells with different outputs: " + changed + ".",
@@ -204,7 +218,8 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     if (figures.some(r=>r.impact.values)) add(headline, "small", t(
       "Each verdict covers one recorded rule. Replay checks the PNG link but cannot authenticate the recorded measurements.",
       "每项判断仅针对一条记录的规则。Replay 会检查 PNG 关联，无法验证记录的测量值是否真实。"));
-    const rank = r => r.chart ? -3 : r.metrics ? -2 : r.impact ? priority.indexOf(r.impact.kind) : priority.length;
+    const rank = r => r.chart?.leaders?.changed ? -4 : r.chart ? -3 :
+      r.metrics ? -2 : r.impact ? priority.indexOf(r.impact.kind) : priority.length;
     const highlight = r => r.changed || r.error || r.metrics || r.chart || (r.impact && r.impact.kind !== "match");
     const changes = rows.filter(r => comparable ? highlight(r) : !r.sourceSame);
     if (focus || native.length) changes.sort((a,b) => rank(a) - rank(b));
@@ -221,13 +236,13 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
       const divider = add(pictures, "i");
       divider.setAttribute("aria-hidden", "true");
       const controls = add(layer, "div");
-      add(controls, "small", t("Saved", "已保存"));
+      add(controls, "small", sides[0]);
       const range = add(controls, "input");
       range.type = "range";
       range.setAttribute("aria-label",t("Overlay position", "分隔线位置"));
       range.value = "50";
       range.oninput = () => pictures.style.setProperty("--split",range.value + "%");
-      add(controls, "small",t("Rerun", "重跑"));
+      add(controls, "small",context.localPair ? sides[1] : t("Rerun", "重跑"));
       const button = action(bar,"overlay",label,()=>{
         const open = !layer.parentNode;
         if (open) {
@@ -253,7 +268,7 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
       const useDiff = !code && row.diff;
       for (const i of [0,1]) {
         const col = add(group, "div");
-        add(col, "small", i ? t("Local rerun", "本地重跑结果") : t("Saved artifact", "已保存的文件"));
+        add(col, "small", i ? secondLabel : firstLabel);
         const png = i ? row.to : row.from;
         if ((row.images || row.impact) && png) {
           const image = add(col, "img");
@@ -301,8 +316,8 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
         : row.hasOutput ? t("Same output", "输出一致") : t("No output", "没有输出");
       add(top, "strong", reason);
       if (row.other && row.other !== row.cell) add(top, "small", t("Local cell ", "本地单元格 ") + row.other);
-      if (row.chart) chartPanel(card,row.chart,t,add);
-      if (row.metrics) metricPanel(card,row.metrics,t,add);
+      if (row.chart) chartPanel(card,row.chart,t,add,sides);
+      if (row.metrics) metricPanel(card,row.metrics,t,add,sides);
       if (row.impact && !(row.chart && row.impact.reason==="absent")) finding(card, row);
       const needsPair = !row.chart || row.impact || row.diff || row.saved || row.replay;
       if (!comparable || (needsPair && (row.changed || row.error || row.impact || row.metrics))) pair(card, row, !comparable);
@@ -320,9 +335,7 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     pane.dataset.replayState = state;
   }
 
-  input.onchange = async () => {
-    const file = input.files[0];
-    input.value = "";
+  async function compareFile(file) {
     if (!file) return;
     cancel();
     const current = generation;
@@ -353,6 +366,12 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
       };
       worker.postMessage([bytes, other], [other]);
     } catch { fail(); }
+  }
+  input.onchange = () => {
+    const file = input.files[0];
+    input.value = "";
+    compareFile(file);
   };
+  if (context.localPair) compareFile(context.localPair);
   return () => { cancel(); input.onchange = replay.onclick = null; };
 }

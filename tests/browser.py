@@ -20,7 +20,7 @@ class Assets(BaseHTTPRequestHandler):
             data = b'<meta charset=utf-8><main style="width:min(720px,100%);height:95vh;margin:auto"></main>'
             mime = "text/html"
         elif self.path in [
-            "/parse.mjs", "/index.mjs", "/theme.mjs", "/replay.mjs",
+            "/parse.mjs", "/index.mjs", "/theme.mjs", "/replay.mjs", "/workspace.mjs",
             "/audit.mjs", "/findings.mjs", "/chart.mjs", "/signals.mjs",
         ]:
             data = (DIST / self.path[1:]).read_bytes()

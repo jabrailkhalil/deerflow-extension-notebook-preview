@@ -1,6 +1,6 @@
 # Notebook preview for DeerFlow
 
-Open a saved Jupyter notebook in the artifact panel to see a plot with the cell that produced it. The preview reads UTF-8 nbformat 4 files. It shows code, raw text, basic Markdown, saved streams, error summaries, plain text and static PNGs. The browser never runs notebook code or renders saved HTML, JavaScript, SVG or widgets.
+Compare two Jupyter notebooks in the workspace or open a saved notebook in a compatible artifact panel. The preview reads UTF-8 nbformat 4 files. It shows code, raw text, basic Markdown, saved streams, error summaries, plain text and static PNGs. The browser never runs notebook code or renders saved HTML, JavaScript, SVG or widgets.
 
 The extension uses the [artifactPreviews contract](https://github.com/bytedance/deer-flow/blob/14d1fb83fb27d34f9afd253c0b1518f0229fd528/frontend/src/core/extensions/contracts.ts) and uses the installed extension's assets. Serve the assets from the UI origin so the browser can start the module worker. The extension requests no tools or backend routes.
 
@@ -20,7 +20,13 @@ The filters change only the outline, leaving surrounding code in place.
 
 ## Notebook Replay
 
-Open an artifact and choose **Replay** to select a second, already executed
+On DeerFlow 2.2.0 and newer, open **Notebook Replay** in the workspace
+at `/workspace/extensions/notebook-preview/replay`. Select two saved
+`.ipynb` files, check their order and choose **Compare outputs**.
+Both files stay in the browser. **Start over** clears the current pair.
+Replay accepts up to 8 MiB and 200 cells per notebook.
+
+On hosts with artifact previews, open an artifact and choose **Replay** to select a second, already executed
 `.ipynb` from disk. The browser compares the original artifact bytes with
 the selected file in a worker. It neither uploads the second file nor starts
 a kernel. Choose a cell number to return to the original notebook.
@@ -42,6 +48,12 @@ inside either notebook is required. Replay looks for two kinds of evidence.
   the value table. The chart is redrawn from those samples. A PNG fallback
   may be stale. Changes in axes, labels, order or adjacent outputs can
   require review. Transforms and external datasets are never evaluated.
+- **Category leaders.** Grouped Plotly bars with the same categorical keys
+  and a shared linear scale also show the highest series at each key.
+  A new leader and a change involving a tie are counted separately.
+  Both series can keep the same peak while the lead changes in one category.
+  This comparison covers stored values only. Stacked bars, mixed axes,
+  templates and unaligned categories receive no category verdict.
 - **Printed measurements.** Select a labelled number such as `MAE: 313.00 g`
   and set your own inequality. Replay pairs a unique label and unit at the
   same output and line within the aligned code cell. It compares the printed
@@ -90,7 +102,10 @@ never to all possible interpretations of a chart.
 
 ## Host compatibility
 
-DeerFlow **2.2.0 cannot preview notebooks**. Its Gateway can load the package,
+DeerFlow **2.2.0** supports the standalone workspace page in this prototype.
+The [page contract](https://github.com/bytedance/deer-flow/blob/58fc5bd5b8e6ea46538e9481ba06ca2a46e14e2a/frontend/src/core/extensions/contracts.ts#L9-L31)
+does not pass the notebook from a chat to the page. Select both files locally.
+The original artifact panel still cannot preview a notebook. Its Gateway can load the package,
 but the frontend lacks `artifactPreviews`. [The browser check](https://github.com/deer-flow/deerflow-extension-notebook-preview/actions/runs/51085525467/job/157741593555)
 retrieved the file and showed an empty viewer.
 
@@ -147,4 +162,4 @@ python tests/browser.py /path/to/plot.png --screen preview.png
 
 The browser test serves the installed modules on loopback and supplies a test artifact context. It checks which cell owns the plot, cancellation, inert content, and malformed or oversized files. A live Gateway and frontend are still needed to verify integration in a deployment.
 
-This test branch checks Notebook Replay in Chromium without publishing.
+This branch tests an unreleased prototype. The 0.1.0 package does not include Replay.

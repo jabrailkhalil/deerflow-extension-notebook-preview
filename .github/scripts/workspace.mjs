@@ -1,0 +1,198 @@
+// Run from the checked-out host frontend. Neither notebook goes through the Gateway.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromium } from "@playwright/test";
+
+const { DEERFLOW_EXTENSION_SOURCE, REPLAY_EVIDENCE } = process.env;
+function fixture(name, sha) {
+  const bytes = readFileSync(join(DEERFLOW_EXTENSION_SOURCE, ".github/scripts/plotlylab", name));
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), sha);
+  assert(!bytes.includes("replay_v1"));
+  return bytes;
+}
+const old = fixture("zoo-old.ipynb", "aafd4543d4eda429119adecfb7706dfae9c4b01210cd1d35b97fce593a02aea4");
+const fresh = fixture("zoo-new.ipynb", "6d4bd70ef099f07ab59e0b5543a867e6ab91f94eaa7957853c08458a75789029");
+const data = book => book.cells[5].outputs[0].data;
+function sample(value) {
+  const book = JSON.parse(old);
+  const [sf, la] = data(book)["application/vnd.plotly.v1+json"].data;
+  assert.deepEqual([sf.name, sf.y, la.name, la.y], ["SF Zoo", [20, 14, 23], "LA Zoo", [12, 18, 29]]);
+  la.y[1] = value;
+  assert.deepEqual(data(book)["image/png"], data(JSON.parse(old))["image/png"]);
+  return Buffer.from(JSON.stringify(book));
+}
+
+const browser = await chromium.launch();
+const desktop = { width: 1440, height: 1280 };
+const unexpected = [];
+try {
+  const page = await browser.newPage({
+    viewport: desktop, deviceScaleFactor: 1.5, locale: "en-US", serviceWorkers: "block",
+  });
+  const workspace = page.locator("[data-replay-workspace]");
+  const action = id => workspace.locator('button[data-action="' + id + '"]');
+  const compare = action("compare");
+  const alert = workspace.locator('[role="alert"]');
+  const local = new Set(["http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1:8001"]);
+  // The workspace makes background requests. Block uploads and watch for notebook
+  // names, payloads, and distinctive content even on unrelated routes.
+  const markers = /\.ipynb|orangutans|nbformat|replay-invalid-probe|iVBORw0KGgo|multipart\/form-data|application\/x-ipynb/i;
+  const roots = [old, fresh, sample(13)].map(b => b.subarray(0, 24).toString("base64"));
+  function hasFile(bytes) {
+    if (!bytes) return false;
+    if (bytes.length > 8192) return true;
+    const value = bytes.toString();
+    return markers.test(value) || roots.some(start => value.includes(start));
+  }
+  await page.context().route(/^https?:/, route => {
+    const req = route.request();
+    const u = new URL(req.url());
+    if (!local.has(u.origin) || /\/uploads(?:\/|$)/.test(u.pathname) ||
+        hasFile(decodeURIComponent(u.href)) || hasFile(req.headers()["content-type"]) ||
+        hasFile(req.postDataBuffer())) {
+      unexpected.push([req.method(), u.origin, u.pathname.slice(0, 80)]);
+      return route.abort();
+    }
+    return route.continue();
+  });
+  await page.routeWebSocket(u => !local.has(u.origin.replace(/^ws/, "http")), ws => {
+    unexpected.push("external socket " + new URL(ws.url()).origin);
+    return ws.close();
+  });
+  page.on("websocket", ws => {
+    ws.on("framesent", ({ payload }) => {
+      if (hasFile(payload)) unexpected.push("notebook in socket frame");
+    });
+  });
+  async function shot(locator, name) {
+    if (!REPLAY_EVIDENCE) return;
+    await page.evaluate(() => document.fonts.ready);
+    await locator.screenshot({ path: join(REPLAY_EVIDENCE, name + ".png"), animations: "disabled" });
+  }
+  async function pick(side, name, buffer) {
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), action(side).click()]);
+    assert.equal(await chooser.element().getAttribute("data-pick"), side);
+    await chooser.setFiles({ name, mimeType: "application/x-ipynb+json", buffer });
+  }
+  async function open(name, bytes, state = "different") {
+    await pick("first", "zoo-old.ipynb", old);
+    assert(await compare.isDisabled());
+    await pick("second", name, bytes);
+    if (name === "zoo-new.ipynb") {
+      await action("swap").click();
+      assert.equal(await action("first").locator("bdi").textContent(), name);
+      await action("swap").click();
+      assert.equal(await action("first").locator("bdi").textContent(), "zoo-old.ipynb");
+    }
+    await compare.click();
+    const panel = workspace.locator('.comparison[data-replay-state="' + state + '"]');
+    await panel.waitFor({ timeout: 15000 });
+    assert(await action("reset").isVisible());
+    return panel;
+  }
+  async function reset() {
+    await action("reset").click();
+    await compare.waitFor();
+    assert(await compare.isDisabled());
+    assert.equal(await workspace.locator("button[data-ready=false]").count(), 2);
+    assert.equal(await workspace.locator("[data-replay-state]").count(), 0);
+    assert.deepEqual(await workspace.locator("input[data-pick]").evaluateAll(
+      inputs => inputs.map(input => input.files.length)), [0, 0]);
+    assert.deepEqual(unexpected, []);
+  }
+
+  await page.goto("http://localhost:3000/workspace/extensions/notebook-preview/replay",
+    { waitUntil: "domcontentloaded", timeout: 180000 });
+  try {
+    await workspace.waitFor({ timeout: 90000 });
+  } catch (error) {
+    console.log("Workspace", new URL(page.url()).pathname, await page.locator("body").innerText().then(s => s.slice(0, 360)), unexpected);
+    throw error;
+  }
+  await compare.waitFor();
+  assert(await compare.isDisabled());
+  await shot(workspace, "start");
+  console.log("Chromium", browser.version(), "Notebook Replay workspace ready");
+
+  for (const [value, peak, leader, winner] of [
+    [18, "presentation", "stable", "LA Zoo 18"],
+    [13, "stable", "changed", "SF Zoo 14"],
+    [14, "stable", "tie", "SF Zoo 14 · LA Zoo 14"],
+    [17, "stable", "stable", "LA Zoo 17"],
+    [30, "changed", "stable", "LA Zoo 30"],
+  ]) {
+    const panel = value === 18 ? await open("zoo-new.ipynb", fresh)
+      : await open("zoo-" + value + ".ipynb", sample(value));
+    const cell = panel.locator(".compare-cell").filter({
+      has: page.locator("button[data-action=jump]", { hasText: /^Cell 6\b/ }),
+    });
+    const chart = cell.locator("[data-source=plotly]");
+    const leaders = cell.locator("[data-leaders]");
+    assert.equal(await panel.locator("[data-leader-summary]").count(), leader === "stable" ? 0 : 1);
+    assert.equal(await chart.getAttribute("data-native"), peak);
+    assert.equal(await leaders.getAttribute("data-leaders"), leader);
+    assert.equal(await leaders.locator("[data-leader-count]").textContent(), leader === "stable" ? "0 / 3" : "1 / 3");
+    const rows = leaders.locator("[data-leader-row]");
+    assert.deepEqual(await rows.evaluateAll(items => items.map(el => el.dataset.leaderRow)), ["stable", leader, "stable"]);
+    const row = leaders.locator('[data-key-index="1"]');
+    assert(await row.isVisible());
+    assert.equal(await row.locator("[data-key]").textContent(), "orangutans");
+    assert.equal(await row.locator("[data-before]").textContent(), "LA Zoo 18");
+    assert.equal(await row.locator("[data-after]").textContent(), winner);
+    if (value === 13) {
+      for (const [name, size] of [["comparison", desktop], ["mobile", { width: 390, height: 1100 }]]) {
+        await page.setViewportSize(size);
+        await panel.evaluate(el => { el.scrollTop = 0; });
+        if (name === "mobile") await leaders.evaluate(el => el.scrollIntoView({ block:"center", behavior:"instant" }));
+        assert(await row.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const panel = el.closest(".comparison").getBoundingClientRect();
+          return box.top >= panel.top && box.bottom <= panel.bottom &&
+            box.left >= panel.left && box.right <= panel.right;
+        }), "Category result clipped in " + name);
+        await shot(panel, name);
+      }
+      await page.setViewportSize(desktop);
+    }
+    await chart.locator("select[data-series]").selectOption({ index: 1 });
+    assert.deepEqual(await chart.locator(".readings b").allTextContents(),
+      ["monkeys", value === 30 ? "orangutans" : "monkeys"]);
+    console.log("LA Zoo", value, "series", peak, "category", leader, "leader(s)", winner);
+    await reset();
+  }
+
+  const cleared = JSON.parse(fresh);
+  for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
+    cell.outputs = [];
+    cell.execution_count = null;
+  }
+  const empty = await open("cleared.ipynb", Buffer.from(JSON.stringify(cleared)), "incomplete");
+  assert.equal(await empty.locator("[data-native], [data-leaders]").count(), 0);
+  await reset();
+
+  const malformed = Buffer.from("replay-invalid-probe");
+  const invalid = await open("broken.ipynb", malformed, "invalid");
+  assert.equal(await invalid.locator("[data-native], [data-leaders]").count(), 0);
+  await reset();
+  await pick("first", "broken.ipynb", malformed);
+  await pick("second", "zoo-new.ipynb", fresh);
+  await compare.click();
+  await alert.waitFor();
+  assert((await alert.innerText()).trim());
+  assert(await compare.isVisible());
+  assert(await compare.isDisabled());
+  for (const [name, bytes] of [["zoo.txt", old], ["large.ipynb", Buffer.alloc(8 * 1024 * 1024 + 1)]]) {
+    await pick("first", "zoo-old.ipynb", old);
+    await alert.waitFor({ state: "hidden" });
+    await pick("first", name, bytes);
+    await alert.waitFor();
+    assert((await alert.innerText()).trim());
+    assert(await compare.isDisabled());
+  }
+  assert.deepEqual(unexpected, []);
+  console.log("Workspace checks passed for 5 plot pairs, cleared outputs, 4 invalid inputs and reset. No notebook traffic detected.");
+} finally {
+  await browser.close();
+}

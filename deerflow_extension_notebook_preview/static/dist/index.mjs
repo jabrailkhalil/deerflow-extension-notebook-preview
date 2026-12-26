@@ -1,6 +1,7 @@
 import { theme } from "./theme.mjs";
 import { enableReplay } from "./replay.mjs";
 import { maxBytes } from "./parse.mjs";
+import { mountWorkspace } from "./workspace.mjs";
 
 function add(parent, tag, text = "") {
   const element = document.createElement(tag);
@@ -372,7 +373,7 @@ function mount(root, context) {
       if (stopped) return;
       clearTimeout(deadline);
       worker.terminate();
-      if (!data) return fail();
+      if (!data || (context.localPair && (!data.cells.length || data.totalCells > 200))) return fail();
       cleanup = draw(root, data, context, zh, bytes);
     };
     // Keep the original artifact for an optional comparison without fetching it again.
@@ -390,5 +391,10 @@ function mount(root, context) {
 export default {
   apiVersion: 1,
   module: "notebook-preview",
+  surfaces: [{
+    id:"replay", slot:"page", title:"Notebook Replay",
+    navigation:{label:"Notebook Replay", labelZh:"笔记本对比", icon:"file-json"},
+    mount:(root, context) => mountWorkspace(root, context, mount),
+  }],
   artifactPreviews: [{id:"notebook", extensions:["ipynb"], mount}],
 };

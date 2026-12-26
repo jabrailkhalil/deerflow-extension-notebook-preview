@@ -3,6 +3,7 @@
   "entry": "static/dist/index.mjs",
   "files": [
     "static/dist/index.mjs",
+    "static/dist/workspace.mjs",
     "static/dist/parse.mjs",
     "static/dist/theme.mjs",
     "static/dist/replay.mjs",

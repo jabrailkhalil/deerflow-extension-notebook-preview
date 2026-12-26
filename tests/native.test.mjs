@@ -65,6 +65,72 @@ test("same-sample maximum preserves ties, including the loss of only one winner"
   assert.equal((await row(a,chart([{...simple,x:["south","east","west"]}]))).chart.kind,"review");
 });
 
+// Plotly Lab notebook "Offline iplot and export", cell 6. Only the LA
+// orangutan count varies in the controls. Both peaks can stay at monkeys.
+const zooKeys=["giraffes","orangutans","monkeys"];
+const zooBars=(value=18)=>[
+  {name:"SF Zoo",type:"bar",x:zooKeys,y:[20,14,23]},
+  {name:"LA Zoo",type:"bar",x:zooKeys,y:[12,value,29]},
+];
+const grouped={barmode:"group",xaxis:{type:"category",autorange:true,range:[-.5,2.5]},
+  yaxis:{type:"linear",autorange:true,range:[0,31]}};
+
+test("category leaders can flip or tie without moving either series peak", async () => {
+  const saved=chart(zooBars(),grouped);
+  for (const [value,peak,kind,at,top] of [
+    [13,"stable","changed",[0],14], [14,"stable","tie",[0,1],14],
+    [17,"stable","stable",[1],17], [30,"changed","stable",[1],30],
+    [18,"match","stable",[1],18],
+  ]) {
+    const {chart:c}=await row(saved,chart(zooBars(value),grouped));
+    assert.equal(c.kind,peak);
+    const {leaders}=c;
+    assert.equal(leaders.kind,kind);
+    assert.equal(leaders.total,3);
+    assert.equal(leaders.changed,Number(kind!=="stable"));
+    assert.equal(leaders.flips,Number(kind==="changed"));
+    assert.equal(leaders.ties,Number(kind==="tie"));
+    assert.deepEqual(leaders.rows.map(r=>r.kind),["stable",kind,"stable"]);
+    assert.deepEqual(leaders.rows[1],{index:1,kind,before:{value:18,at:[1]},after:{value:top,at}});
+  }
+  const report=summary(await inspect(book([saved]),book([chart(zooBars(13),grouped)])));
+  const {categories,leadChanges,tieChanges}=report.rows[0];
+  assert.deepEqual([categories,leadChanges,tieChanges],[3,1,0]);
+  assert.doesNotMatch(JSON.stringify(report),/giraffes|orangutans|monkeys|Zoo|before|after/);
+});
+
+test("horizontal grouped bars distinguish broken and changed ties from outright flips", async () => {
+  const bars=values=>chart(values.map((x,i)=>({type:"bar",orientation:"h",name:"Team "+i,
+    x,y:["a","b","c","d","e"]})),{barmode:"group",xaxis:{type:"linear"},yaxis:{type:"category"}});
+  const saved=bars([[2,2,2,2,-2],[2,2,1,2,-3],[1,1,1,1,-1]]);
+  const rerun=bars([[2,2,1,3,-2],[1,1,2,3,-3],[1,2,1,1,-1]]);
+  const {leaders:l}=(await row(saved,rerun)).chart;
+  assert.equal(l.kind,"changed");
+  assert.deepEqual([l.total,l.changed,l.flips,l.ties],[5,3,1,2]);
+  assert.deepEqual(l.rows.map(r=>r.kind),["tie","tie","changed","stable","stable"]);
+  assert.deepEqual(l.rows[1].before.at,[0,1]);
+  assert.deepEqual(l.rows[1].after.at,[0,2]);
+  assert.deepEqual(l.rows[4].after,{value:-1,at:[2]});
+});
+
+test("category comparisons require directly comparable groups and a common value axis", async () => {
+  const [a,b]=zooBars();
+  await assert.rejects(row(chart([a,{...b,y:[1,2,2**53]}],grouped)),/Unsupported notebook/);
+  const unsafe=Buffer.alloc(24);
+  unsafe.writeDoubleLE(2**53,16);
+  for (const tweak of [{barmode:"stack"},{barmode:"relative"},{barnorm:"percent"},
+    {xaxis:{type:"date"}},{yaxis:{type:"log"}},{yaxis:{autorange:"reversed"}},
+    {yaxis:{range:[0,20]}},{template:{}},{yaxis2:{overlaying:"y"}}]) {
+    assert.equal((await row(chart([a,b],{...grouped,...tweak}))).chart.leaders,undefined);
+  }
+  for (const tweak of [{xaxis:"x2"},{yaxis:"y2"},{offsetgroup:"b"},{type:"scatter"},
+    {x:[...zooKeys].reverse()},{x:["a","b","c"]},{y:{dtype:"f8",bdata:unsafe.toString("base64")}}]) {
+    assert.equal((await row(chart([a,{...b,...tweak}],grouped))).chart.leaders,undefined);
+  }
+  assert.equal((await row(chart([a],grouped))).chart.leaders,undefined);
+  assert.equal((await row(chart([a,b]))).chart.leaders,undefined);
+});
+
 test("read horizontal bars and finite little-endian arrays without running a renderer", async () => {
   const binary = values => {
     const bytes=Buffer.alloc(values.length*8);
