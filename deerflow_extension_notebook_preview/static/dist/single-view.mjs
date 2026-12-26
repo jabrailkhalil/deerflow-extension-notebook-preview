@@ -38,7 +38,7 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     const card = add(parent, "article");
     const {matrixCell, reportCell, correct, total, reportAccuracy, accuracyConflict,
       supportConflict, recallConflict, metricsConflict, conflict} = item;
-    const partial = [accuracyConflict,recallConflict,metricsConflict].includes(null);
+    const partial = item.undefinedPrecision || [accuracyConflict,recallConflict,metricsConflict].includes(null);
     card.dataset.singlePair = conflict ? "conflict" : partial ? "partial" : "compatible";
     add(card, "strong", conflict ? t("Conflicting values", "数值有冲突") :
       partial ? t("Partial check", "仅核对了部分数值") : t("No conflict in checked values", "核对的数值未见冲突"));
@@ -63,18 +63,21 @@ export function mountSingle(view, file, {add, button, t, onError}) {
       accuracyConflict === null && t("Accuracy","准确率"),
       recallConflict === null && t("Recall","召回率"),
       metricsConflict === null && t("Precision and F1","精确率和 F1"),
+      metricsConflict !== null && item.undefinedPrecision && t("Precision for classes with no predictions","没有预测样本的类别的精确率"),
     ].filter(Boolean).join(" · "));
   }
 
-  function picker({matrices, reports}, sources, expand) {
+  function picker({matrices, reports, suggested}, sources, expand) {
     if (!matrices.length || !reports.length) return;
     const manual = add(panel, "details");
     manual.open = expand;
     add(manual, "summary", t("Choose two tables manually", "手动选择两张表"));
     add(manual, "p", t("Check the source and saved text before choosing tables from the same predictions.",
       "检查代码与保存的文本，确认两张表来自同一组预测。"));
+    const links = add(manual, "div");
     const fields = add(manual, "div");
     fields.className = "nr-pickers";
+    const menus=[];
     const choices = [
       ["matrix", t("Confusion matrix","混淆矩阵"), matrices],
       ["report", t("Classification report","分类报告"), reports],
@@ -82,6 +85,7 @@ export function mountSingle(view, file, {add, button, t, onError}) {
       const col = add(fields,"div");
       const label = add(col, "label", title);
       const select = add(label, "select");
+      menus.push(select);
       select.dataset.block = kind;
       add(select, "option", t("Choose a table…", "选择表格…")).value = "";
       for (const [i,r] of records.entries()) {
@@ -115,6 +119,31 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     const answer = add(manual, "div");
     answer.dataset.manualResult = "";
     answer.setAttribute("aria-live","polite");
+    for(const item of suggested) {
+      button(links,"show-candidate",t("Inspect cells ","查看单元格 ")+[...new Set([item.matrixCell,item.reportCell])].join(" + "),()=>{
+        menus[0].value=String(matrices.findIndex(m=>m.cell===item.matrixCell));
+        menus[1].value=String(reports.findIndex(r=>r.cell===item.reportCell));
+        menus.forEach(menu=>menu.onchange());
+      });
+    }
+  }
+
+  function reportRanges(reports) {
+    const eligible=reports.filter(r=>r.bounds);
+    if (!eligible.length) return;
+    const details=add(panel,"details");
+    details.open=true;
+    details.dataset.reportBounds="";
+    add(details,"summary",t("Report only · bounds on correct predictions","仅报告 · 正确预测数范围"));
+    add(details,"p",t("These bounds use the rounded accuracy, recall and class counts. They do not reconstruct a matrix or verify a run.",
+      "这些范围只依据舍入后的准确率、召回率和各类样本数。无法据此还原混淆矩阵或验证运行结果。"));
+    for (const {cell:n,output,line,bounds,raw} of eligible) {
+      const {minCorrect:lo,maxCorrect:hi,total}=bounds;
+      const item=add(details,"details");
+      add(item,"summary",cell(n)+t(" · Output "," · 输出 ")+output+t(" · Line "," · 行 ")+line+
+        " — "+(lo===hi?String(lo):lo+"–"+hi)+" / "+total);
+      add(item,"pre",raw);
+    }
   }
 
   function render({result, sources}) {
@@ -129,6 +158,7 @@ export function mountSingle(view, file, {add, button, t, onError}) {
         "仅核对已保存的数值。数值相符无法证明预测来自同一次运行。"));
     }
     for (const item of checked) pair(panel, item);
+    if (!checked.length) reportRanges(result.reports);
     if (suggested.length) add(panel,"p",t("Other tables need your review before comparison.", "其他表格需要你确认后再核对。"));
     picker(result, sources, !checked.length);
     panel.dataset.singleReview = "ready";

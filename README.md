@@ -32,8 +32,14 @@ adjacent cells. Other tables require an explicit choice. Check the code and
 the raw outputs before selecting them. Only use unweighted counts from the
 same single-label classification task. Historical reports with no accuracy
 line get a partial check. Micro averages are never substituted for accuracy.
+When a class has no predictions, its precision is left unchecked.
 
-The reader accepts 2 to 40 classes with positive integer supports, square
+Without a paired matrix, Replay can still bound the number of correct
+predictions from printed accuracy, per-class recall and counts for up to
+100 classes. It includes both endpoints for half-way rounding. An interval
+cannot establish that any particular matrix produced the report.
+
+Pair comparisons accept 2 to 40 classes with positive integer supports, square
 integer matrices and complete reports with one to six decimal places. It
 does not reconstruct missing rows, evaluate code, or inspect a heatmap to
 recover counts. Large or incomplete outputs may be skipped. An empty

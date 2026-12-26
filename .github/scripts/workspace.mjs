@@ -310,6 +310,14 @@ try {
   assert.equal(await absent.locator("[data-single-pair]").count(),0);
   assert.match(await absent.innerText(),/Missing saved outputs in cells 3/);
   await reset();
+  const reportOnly = await checkOne("");
+  assert.equal(await reportOnly.locator("[data-single-pair]").count(),0);
+  assert.match(await reportOnly.locator("[data-report-bounds]").innerText(),/42 \/ 45/);
+  await reset();
+  const pending = await checkOne("training log\n"+aligned);
+  assert.equal(await pending.locator("[data-single-pair]").count(),0);
+  assert.equal(await pending.locator("[data-block=matrix]").inputValue(),"");
+  await reset();
   console.log("Single notebook conflicts, explicit pairing, missing evidence and reset passed.");
 
   const cleared = JSON.parse(fresh);

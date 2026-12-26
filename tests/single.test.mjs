@@ -74,3 +74,69 @@ test("inconsistent legacy and micro summaries cannot be selected as evidence",()
   output.text=output.text.replace(/accuracy +0.80 +15/,"micro avg 1.00 0.80 0.10 15");
   assert.equal(review(b).reports.length,0);
 });
+
+test("only explicit print statements with no saved output are flagged",()=>{
+  const b=fixture("unexecuted");
+  assert.deepEqual(review(b).missing,[2]);
+  for (const source of ["cm = confusion_matrix(y,p)","# print(classification_report(y,p))",
+    'description = "classification_report(y,p)"']){
+    b.cells[1].source=source;
+    assert.deepEqual(review(b).missing,[]);
+  }
+});
+test("stream coordinates refer to the first character in the original output",()=>{
+  const b=fixture("two-calls-reverse");
+  const outputs=b.cells[0].outputs;
+  assert.equal(review(b).matrices[0].output,2);
+  assert.equal(review(b).matrices[0].line,1);
+  outputs[0].text=outputs[0].text.trimEnd();
+  outputs[1].text="\n\n"+outputs[1].text;
+  assert.equal(review(b).matrices[0].line,3);
+  const c=fixture("two-calls-split");
+  const [a,d]=c.cells[0].outputs;
+  assert.ok(a.text.endsWith("\n            ") && d.text.startsWith("  precision"));
+  const split=review(c);
+  assert.equal(split.reports[0].output,2);
+  assert.equal(split.reports[0].line,1);
+  a.text+=d.text.slice(0,5);
+  d.text=d.text.slice(5);
+  const inside=review(c);
+  assert.equal(inside.reports[0].output,1);
+  assert.equal(inside.reports[0].line,3);
+});
+test("mixed execution counters and unknown languages need a decision",()=>{
+  const b=fixture("wrong-accuracy");
+  for(const counter of [null,"2",-1,3,1.5]){
+    b.cells[1].execution_count=counter;
+    assert.equal(review(b).checked.length,0);
+    assert.equal(review(b).suggested.length,1);
+  }
+  b.cells[1].execution_count=2;
+  b.metadata={kernelspec:{name:"ir",display_name:"R"}};
+  assert.equal(review(b).checked.length,0);
+});
+test("precision for a class without predictions is marked unchecked",()=>{
+  const b=fixture("plain");
+  b.cells[0].outputs[0].text="[[2 0]\n [2 0]]";
+  b.cells[1].outputs[0].text="precision recall f1-score support\n\nA 0.50 1.00 0.67 2\nB 0.00 0.00 0.00 2\n\naccuracy 0.50 4\nmacro avg 0.25 0.50 0.33 4\nweighted avg 0.25 0.50 0.33 4";
+  assert.equal(review(b).checked[0].undefinedPrecision,true);
+});
+test("false positives and negatives cannot exceed the number of errors",()=>{
+  const b=fixture("plain");
+  b.cells[1].outputs[0].text="precision recall f1-score support\n\nA 1.00 0.50 0.67 2\nB 0.33 0.50 0.40 2\n\naccuracy 0.50 4\nmacro avg 0.67 0.50 0.53 4\nweighted avg 0.67 0.50 0.53 4";
+  assert.equal(review(b).reports.length,0);
+});
+test("report-only bounds include both half steps without filling in a truncated matrix",()=>{
+  const b=fixture("plain");
+  b.cells[0].outputs[0].text="[[1 ... 2]\n ...\n [0 ... 1]]";
+  const report=n=>"precision recall f1-score support\n\n"+
+    Array.from({length:n},(_,i)=>i+" 0.50 0.50 0.50 200\n").join("")+
+    "\naccuracy 0.50 "+n*200+"\nmacro avg 0.50 0.50 0.50 "+n*200+"\nweighted avg 0.50 0.50 0.50 "+n*200;
+  b.cells[1].outputs[0].text=report(100);
+  const v=review(b);
+  assert.deepEqual(v.reports[0].bounds,{minCorrect:9900,maxCorrect:10100,total:20000});
+  assert.equal(v.checked.length+v.matrices.length,0);
+  b.cells[1].outputs[0].text=report(101);
+  assert.equal(review(b).reports.length,0);
+  assert.equal(review(fixture("legacy-no-implicit-accuracy")).reports[0].bounds,undefined);
+});

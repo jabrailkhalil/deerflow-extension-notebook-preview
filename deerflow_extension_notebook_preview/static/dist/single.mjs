@@ -60,9 +60,9 @@ function readBlock(lines,i,limited) {
     }
   } else if (header.test(lines[i])) {
     let pos=i+2;
-    while (pos<lines.length && lines[pos].trim() && pos-i<=42) pos++;
+    while (pos<lines.length && lines[pos].trim() && pos-i<=102) pos++;
     const n=pos-i-2;
-    if (n<2 || n>40 || pos+1>=lines.length) return;
+    if (n<2 || n>100 || pos+1>=lines.length) return;
     const legacy = lines[pos+1].trimStart().startsWith("avg / total ");
     const end=pos+(legacy?1:3);
     if (end>=lines.length) return;
@@ -128,7 +128,7 @@ export function compare(m,r) {
     metricsConflict=!possible(all);
   }
   return {matrixCell:m.cell,reportCell:r.cell,correct,total,reportAccuracy:r.accuracy,
-    accuracyConflict,supportConflict,recallConflict,metricsConflict,
+      accuracyConflict,supportConflict,recallConflict,metricsConflict,undefinedPrecision:totals.includes(0),
     conflict:!!(accuracyConflict||supportConflict||metricsConflict)};
 }
 
@@ -152,18 +152,30 @@ function collect(cell,index,out,budget){
   const source=join(cell.source,32768);
   const items=cell.outputs;
   if (!Array.isArray(items) || !items.length) {
-    if(source && /\b(?:confusion_matrix|classification_report)\s*\(/.test(source))out.missing.push(index);
+    if(expressions(source).some(Boolean))out.missing.push(index);
     return;
   }
   out.hasOutput=true;
   if(items.length>2048){limited();return;}
-  let plain=true,raw="",origin=1,failed=false,extra=false;
+  let plain=true,raw="",chunks=[],newlines=0,failed=false,extra=false;
   const found=[];
   function flush() {
     if (!raw) return;
-    const lines=raw.replace(/\r\n/g,"\n").split("\n",32770);
-    raw="";
+    // A table may straddle stdout records. Locate its first printed
+    // character in the original records instead of the combined stream.
+    const lines=raw.split("\n",32770);
+    const locations=chunks;
+    raw="";chunks=[];newlines=0;
     if(lines.length>32768){limited();failed=true;return;}
+    let active=0,offset=0;
+    const positions=lines.map((s,i)=>{
+      const start=offset+s.length-s.trimStart().length;
+      while(active+1<locations.length && locations[active+1].offset<=start)active++;
+      const part=locations[active];
+      offset+=s.length+1;
+      return {output:part.output,line:i+1-part.first};
+    });
+    for(let i=0;i<lines.length-1;i++)lines[i]=lines[i].replace(/\r$/,"");
     for(let i=0;i<lines.length;i++){
       if(!lines[i].trim())continue;
       if(--budget.lines<0){limited();failed=true;return;}
@@ -171,7 +183,7 @@ function collect(cell,index,out,budget){
       if(!parsed){extra=true;continue;}
       if (--budget.blocks<0){limited();failed=true;return;}
       if(parsed.prefix)extra=true;
-      const block={cell:index,output:origin,line:i+1,...parsed};
+      const block={cell:index,...positions[i],...parsed};
       found.push(block);
       (block.matrix ? out.matrices : out.reports).push(block);
       i=parsed.end;
@@ -192,7 +204,8 @@ function collect(cell,index,out,budget){
     if(value===null || raw.length+value.length>1048576 || (budget.chars-=value.length)<0){
       limited();failed=true;break;
     }
-    if(!raw)origin=j+1;
+    if(value)chunks.push({offset:raw.length,output:j+1,first:newlines});
+    for(let k=0;k<value.length;k++)if(value[k]==="\n")newlines++;
     raw+=value;
     if(!stream)flush();
   }
@@ -223,7 +236,9 @@ export function review(book) {
   function pair(a,b){
     if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
-    const stale=m.cell!==r.cell && Number.isInteger(a.order) && Number.isInteger(b.order) && b.order!==a.order+1;
+    const valid=n=>n==null || (Number.isSafeInteger(n) && n>=0);
+    const stale=!valid(a.order) || !valid(b.order) || (m.cell!==r.cell &&
+      ((a.order==null)!==(b.order==null) || (a.order!=null && b.order!==a.order+1)));
     candidates.push({m,r,stale});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
@@ -238,8 +253,8 @@ export function review(book) {
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};
-  const python=[book.metadata?.language_info?.name,book.metadata?.kernelspec?.language]
-    .every(lang=>!lang || (typeof lang==="string" && /^python[23]?$/i.test(lang)));
+  const languages=[book.metadata?.language_info?.name,book.metadata?.kernelspec?.language].filter(x=>x!=null);
+  const python=languages.length>0 && languages.every(lang=>typeof lang==="string" && /^python[23]?$/i.test(lang));
   for(const {m,r,stale} of candidates){
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
     const result=compare(m,r);

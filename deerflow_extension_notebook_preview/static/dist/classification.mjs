@@ -35,9 +35,10 @@ function read(cell, includeMetrics = false) {
       /[\p{Cf}\p{Cc}\p{Z}\p{Default_Ignorable_Code_Point}]/u.test(text.replace(/[ \n]/g,""))) return;
   const raw = text.trim().split("\n");
   const lines = raw.map(line=>line.trim().replace(/ +/g," "));
-  if (lines.length > 46 || lines[0] !== "precision recall f1-score support" || lines[1] !== "") return;
+  const maxRows=includeMetrics ? 100 : 40;
+  if (lines.length > maxRows+6 || lines[0] !== "precision recall f1-score support" || lines[1] !== "") return;
   const split = lines.indexOf("",2);
-  if (split < 4 || split > 42) return;
+  if (split < 4 || split > maxRows+2) return;
   let digits;
   const score = token => {
     if (!fraction.test(token)) return false;
@@ -46,7 +47,7 @@ function read(cell, includeMetrics = false) {
   };
   const names = new Set(), rows = [], sums = [0,0,0], weightedSums = [0,0,0];
   let total = 0, minHits = 0, maxHits = 0;
-  let minPredictions = 0, maxPredictions = 0;
+  let minPredictions = 0, maxPredictions = 0, requiredErrors = 0;
   for (let i=2;i<split;i++) {
     const cells = lines[i].split(" ");
     const label = cells.slice(0,-4).join(" ");
@@ -64,6 +65,9 @@ function read(cell, includeMetrics = false) {
     const low=Math.max(min,Math.ceil(min*scale/(centre+1)));
     const high=centre ? Math.floor(max*scale/(centre-1)) : 4000000000;
     if (low>high) return;
+    // False positives and false negatives for this class are disjoint.
+    // Even their lower bound cannot exceed the total number of mistakes.
+    requiredErrors=Math.max(requiredErrors,low+Number(support)-2*max);
     minPredictions+=low;
     maxPredictions+=Math.min(high,4000000000);
     minHits += min;
@@ -76,6 +80,7 @@ function read(cell, includeMetrics = false) {
     rows.push(includeMetrics ? {label, precision, recall, f1, support:Number(support)} :
       {label, recall, support:Number(support)});
     total += Number(support);
+    if(total>4000000000)return;
   }
   if (total<minPredictions || total>maxPredictions) return;
   const tail = lines.slice(split+1);
@@ -111,9 +116,15 @@ function read(cell, includeMetrics = false) {
     return {rows, digits, accuracy:null};
   }
   const parts = tail[0].split(" ");
+  if (requiredErrors>total-minHits) return;
   if (parts.length!==3 || parts[0]!=="accuracy" || !score(parts[1]) || parts[2]!==String(total) ||
       !common(parts[1],tail[2].split(" ")[3])) return;
-  return {rows, digits, accuracy:parts[1]};
+  if (!includeMetrics) return {rows, digits, accuracy:parts[1]};
+  // Show how much rounded accuracy and per-class recall together constrain
+  // the diagonal, even when the matrix is missing. This is a bound only.
+  const [low,high]=possibleHits(parts[1],total,10**digits);
+  const bounds={minCorrect:Math.max(low,minHits),maxCorrect:Math.min(high,maxHits),total};
+  return {rows, digits, accuracy:parts[1], bounds};
 }
 
 export function readClassificationReport(text) {
