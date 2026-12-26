@@ -115,7 +115,8 @@ export function mountSingle(view, file, {add, button, t, onError}) {
   function picker({matrices, reports, suggested}, sources, expand) {
     if (!matrices.length || !reports.length) return;
     const manual = add(panel, "details");
-    manual.open = expand;
+    // Valid pairs elsewhere must not hide missing or repeated run numbers.
+    manual.open = expand || suggested.some(item=>item.orderIssue);
     add(manual, "summary", t("Choose two tables manually", "手动选择两张表"));
     add(manual, "p", t("Check the source and saved text before choosing tables from the same predictions.",
       "检查代码与保存的文本，确认两张表来自同一组预测。"));

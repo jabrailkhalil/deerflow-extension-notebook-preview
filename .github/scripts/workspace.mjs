@@ -478,6 +478,21 @@ try {
     await shot(panel, "missing-order");
     await reset();
   }
+  {
+    // A validated pair must not collapse another pair's order warning.
+    await pick("first", "mixed-order.ipynb", Buffer.from(JSON.stringify({
+      nbformat:4, nbformat_minor:4, metadata:{language_info:{name:"python"}},
+      cells:[code(matrixSource+"\n"+reportSource, aligned+report, 1),
+        code(matrixSource, inconsistent, null), code(reportSource, report, null)],
+    })));
+    await single.click();
+    const panel = workspace.locator('[data-single-review="ready"]');
+    await panel.waitFor({timeout:15000});
+    assert.equal(await panel.locator("[data-auto-link=same]").count(), 1);
+    assert(await panel.locator("[data-order-issue=missing]").isVisible());
+    assert(await checkSelected.isDisabled());
+    await reset();
+  }
   console.log("Missing execution numbers require an explicit comparison.");
 
   const cleared = JSON.parse(fresh);
