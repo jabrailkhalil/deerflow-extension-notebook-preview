@@ -23,7 +23,7 @@ class Assets(BaseHTTPRequestHandler):
             "/parse.mjs", "/index.mjs", "/theme.mjs", "/replay.mjs", "/workspace.mjs",
             "/audit.mjs", "/findings.mjs", "/chart.mjs", "/signals.mjs",
             "/classification.mjs", "/single.mjs", "/single-view.mjs", "/links.mjs",
-            "/trace.mjs",
+            "/trace.mjs", "/metric-path.mjs", "/heatmap.mjs", "/walkthrough.mjs",
         ]:
             data = (DIST / self.path[1:]).read_bytes()
             mime = "text/javascript"

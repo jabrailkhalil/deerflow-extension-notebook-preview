@@ -220,7 +220,7 @@ export function beforePlot(source,item,join){
   if(!source || item?.output_type!=="display_data" || !data || Object.keys(data).length!==2 ||
      !/^<Figure size \d{1,5}x\d{1,5} with [1-9]\d? Axes>$/.test(join(data["text/plain"],128)))return;
   const png=join(data["image/png"],1048576);
-  if(!png || !/^iVBORw0KGgo[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(png))return;
+  if(!png || !/^iVBORw0KGgo[A-Za-z0-9+/\r\n]+={0,2}$/.test(png.trimEnd()))return;
   if(source.includes('ConfusionMatrixDisplay('))return labeledPlot(source);
   const lines=source.replaceAll("\r\n","\n").split("\n").filter(x=>x.trim()).map(x=>x.trimEnd());
   const start=lines.findIndex(x=>/^plt\.(?:figure|imshow)\(/.test(x));

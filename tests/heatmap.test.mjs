@@ -1,10 +1,12 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {checkHeatmap} from "../deerflow_extension_notebook_preview/static/dist/heatmap.mjs";
+import {review} from "../deerflow_extension_notebook_preview/static/dist/single.mjs";
 import {cases} from "./printed-controls.mjs";
 
 // Synthetic saved text only. The PNG is an opaque signature stub.
-const [matrix,report]=cases().find(row=>row.id==="plain").book.cells;
+const base=cases().find(row=>row.id==="plain").book;
+const [matrix,report]=base.cells;
 const code=(source,...outputs)=>({cell_type:"code",metadata:{},source,outputs});
 const markdown=source=>({cell_type:"markdown",metadata:{},source});
 const stdout=text=>({output_type:"stream",name:"stdout",text});
@@ -35,6 +37,16 @@ function example() {
 }
 const check=(cells,counts=[[8,2],[1,4]])=>checkHeatmap(cells,1,cells.length,
   {cell:1,n:2,matrix:counts},{cell:cells.length,rows:[{label:"0"},{label:"1"}]},"y_test,pred");
+
+test("the full review requires an ordered lesson and keeps both tables when a count is missing",()=>{
+  const cells=example();
+  const {checked}=review({...base,cells});
+  assert.deepEqual(checked.map(p=>[p.matrixCell,p.reportCell,p.link.lesson,p.conflict]),[[1,10,"heatmap",false]]);
+  cells[4].execution_count=null;
+  const stale=review({...base,cells});
+  assert.deepEqual(stale.checked,[]);
+  assert.deepEqual([stale.matrices.length,stale.reports.length],[1,1]);
+});
 
 test("binary lesson matches the two exact F1 computations and rejects a different last digit",()=>{
   const cells=example();

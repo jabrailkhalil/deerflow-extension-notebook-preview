@@ -101,7 +101,7 @@ function possible(edges) {
   return edges.every((_,i)=>assign(i,new Set()));
 }
 
-export function compare(m,r) {
+export function compare(m,r,orderedLabels=false) {
   if (!m?.matrix || !r?.rows || m.n!==r.n) return null;
   const support=m.matrix.map(sum);
   const totals=m.matrix.map((_,j)=>sum(m.matrix.map(row=>row[j])));
@@ -109,14 +109,16 @@ export function compare(m,r) {
   const total=sum(support);
   const accuracyConflict=r.accuracy===null ? null : !fits(r.accuracy,correct,total);
   const key=a=>a.slice().sort((x,y)=>x-y).join(",");
-  const supportConflict=key(support)!==key(r.rows.map(x=>x.support));
+  const supportConflict=orderedLabels ? r.rows.some((v,i)=>v.support!==support[i]) :
+    key(support)!==key(r.rows.map(x=>x.support));
   let recallConflict=null,metricsConflict=null;
   if(!supportConflict) {
     const recall=[],all=[];
-    for(const row of r.rows){
+    for(const [index,row] of r.rows.entries()){
       const picks=[],full=[];
       for(let j=0;j<m.n;j++){
         const tp=m.matrix[j][j];
+        if(orderedLabels && index!==j)continue;
         if(row.support!==support[j] || !fits(row.recall,tp,support[j]))continue;
         picks.push(j);
         // Undefined precision has no unique value across zero_division settings.
@@ -312,6 +314,7 @@ export function review(book) {
     if(a.warning || b.warning)link.warning=true;
     if(a.figure || b.figure)link.figure=true;
     if(a.crossTab || b.crossTab)link.crossTab=true;
+    if(labels)link.orderedLabels=true;
     candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
@@ -356,7 +359,7 @@ export function review(book) {
   const python=languages.length>0 && languages.every(lang=>typeof lang==="string" && /^python[23]?$/i.test(lang));
   for(const {m,r,stale,link} of candidates){
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
-    const result=compare(m,r);
+    const result=compare(m,r,link.orderedLabels);
     if(result){
       if(stale)out.suggested.push({...result,orderIssue:stale});
       else if(!python || (link.warning && !result.undefinedPrecision))out.suggested.push(result);

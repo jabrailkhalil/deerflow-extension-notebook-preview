@@ -94,7 +94,10 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     }
     if (accuracyConflict) add(card, "p", t("The diagonal total disagrees with the printed accuracy.",
       "矩阵对角线之和与报告中的准确率不符。"));
-    if (supportConflict) add(card, "p", t("Class counts differ, even allowing for a different order.",
+    if (item.link?.orderedLabels && (supportConflict || recallConflict || metricsConflict)) {
+      add(card,"p",t("The class counts or scores disagree in the saved label order.",
+        "按保存的类别顺序核对时，类别计数或分数不一致。"));
+    } else if (supportConflict) add(card, "p", t("Class counts differ, even allowing for a different order.",
       "即使调整类别顺序，各类样本数仍不一致。"));
     else if (recallConflict) add(card, "p", t("No class order fits both the counts and the printed recall.",
       "没有一种类别顺序能同时符合样本数和打印的召回率。"));

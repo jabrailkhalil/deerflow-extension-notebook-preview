@@ -95,6 +95,9 @@ test("every fixed-format intermediate is checked, missing run numbers never suff
     x=>x[4].source=x[4].source.replace("out_recall:","call():"),
     x=>x[3].source="pred = model.predict(x)",
     x=>x[3]=prose("### Precision on a new split"),
+    x=>x[3]=prose("Precision = TP / (TP + FN)","raw"),
+    x=>x[3]=prose("Precision = new model using validation split"),
+    x=>x[3]=prose("### Recall for another dataset"),
     x=>x[3]=cell("pred = other"),
     x=>x[3]=cell("touch(pred)"),
     x=>x[3]=cell(matrix,mat),
@@ -122,4 +125,20 @@ test("qualified score expressions and diagonal counts require an exact saved sca
     const bad=structuredClone(chain);bad[i].outputs[0].data["text/plain"]="0.01";
     assert.equal(pairs(bad).length,0);
   }
+});
+
+test("known cross-tabulation labels preclude swapping equal-support report rows",()=>{
+  const matrix=cell("a = confusion_matrix(y_test, pred)\nprint(a)\npd.crosstab(y_test, pred)","[[8 2]\n [4 6]]\n");
+  matrix.outputs.push({output_type:"execute_result",execution_count:2,
+    data:{"text/plain":"col_0 0 1\nrow_0\n0 8 2\n1 4 6"}});
+  const swapped=cell(report,[
+    "              precision    recall  f1-score   support","",
+    "           0       0.75      0.60      0.67        10",
+    "           1       0.67      0.80      0.73        10","",
+    "    accuracy                           0.70        20",
+    "   macro avg       0.71      0.70      0.70        20",
+    "weighted avg       0.71      0.70      0.70        20",""].join("\n"));
+  const [checked]=pairs([swapped,matrix]);
+  assert.equal(checked?.link.orderedLabels,true);
+  assert.equal(checked?.metricsConflict,true);
 });

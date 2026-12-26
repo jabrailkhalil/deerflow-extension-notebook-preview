@@ -26,16 +26,21 @@ function direct(lines,row){
   const call=tableCall(first ? first[2] : printed);
   return !!call && call.args===row.args && call.api===row.api && call.matrix===!!row.block.matrix;
 }
+function equation(line){
+  const canonical=line.toLowerCase().replace(/^ *\* +/,"")
+    .replaceAll("true positive (tp)","tp").replaceAll("false positive (fp)","fp")
+    .replaceAll("false negative (fn)","fn").replaceAll(" ","");
+  return ["precision=tp/(tp+fp)","recall=tp/(tp+fn)",
+    "f-measure=(2*precision*recall)/(precision+recall)",
+    "f1=2*tp/(2*tp+fp+fn)"].includes(canonical);
+}
 function lessonText(cell,text){
-  if(cell.cell_type==="raw"){
-    return /^(?:Precision|Recall|F1) *= *(?:True Positive|False Negative|False Positive|[ ()+/*0-9]|TP|FN|FP){2,96}$/i.test(text);
-  }
+  if(cell.cell_type==="raw")return equation(text);
   if(/^(?:#{1,6}\s*)?(?:точность|полнота|f1 на основе точности и полноты\.?)$/i.test(text))return true;
-  // A metric equation is explanatory text. Keep other assignments out.
-  text=text.replace(/^(?:\* +)?(?:precision|recall|f1|f-measure)\s*=\s*[\d ()*+/.a-z-]+$/gim,"F1");
   if(!/\b(?:precision|recall|f1|f-measure|classification report)\b/i.test(text) ||
-     /[^A-Za-z0-9_\r\n \t()#+*/.,?!:'"…—%-]|\b(?:split|fold|training|train|testing|test|baseline|rerun|validation|instead (?:use|of using)|next|other model|new (?:model|data|classifier)|svm|tree|forest|knn|logistic|experiment)\b/i.test(text))return false;
-  return text.split(/\r?\n/).every(line=>!/^ *(?:#|\*\*)/.test(line) ||
+     /[^A-Za-z0-9_\r\n \t()#+*/.,?!:'"…—%=-]|\b(?:split|fold|training|train|testing|test|baseline|rerun|validation|instead of using|next|(?:another|other|new|different) (?:model|data|dataset|classifier)|svm|tree|forest|knn|logistic|experiment)\b/i.test(text))return false;
+  return text.split(/\r?\n/).every(line=>line.includes("=") ? equation(line) :
+    !/^ *(?:#|\*\*)/.test(line) ||
     /^ *(?:#{1,6} *|\*\*)(?:the )?(?:precision|recall|f1|f-measure|classification report)\b/i.test(line));
 }
 
