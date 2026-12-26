@@ -1,4 +1,7 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
+import {interval, shapedReport} from "./interval.mjs";
+import {scorecard} from "./scorecard.mjs";
+import {checkSummary} from "./precomputed.mjs";
 import {metricPath} from "./metric-path.mjs";
 import { readClassificationReport } from "./classification.mjs";
 import {horizon, definitions, displays, caption, trackImports, warningText, beforePlot, beforeCrossTab, imported} from "./trace.mjs";
@@ -233,7 +236,14 @@ function collect(cell,index,out,budget,history,source,scope){
   if(!failed)flush();
   if(failed || found.length>2)return;
   if((plain || expression) && !found.some(block=>block.prefix)){
-    const plan=displays(source,trace,expression,history,index,cell.execution_count);
+    let plan=displays(source,trace,expression,history,index,cell.execution_count);
+    if(!plan && plain && !warning && !figure && !crossTab){
+      plan=scorecard(source,trace) || shapedReport(source,trace);
+      if(plan){
+        const reads=plan.reads ?? plan.records[0].args.split(",");
+        if(history.some(step=>step.writes.some(key=>reads.includes(key))))return;
+      }
+    }
     if(plan && (!warning || plan.records.some(r=>!r.block.matrix)) &&
        (!figure || plan.records.some(r=>r.block.matrix))){
       if(figure?.variable || crossTab){
@@ -285,6 +295,9 @@ export function review(book) {
     if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix ||
        (a.model && b.model && a.model!==b.model))return;
     if(a.api!==b.api && (!a.proven || !b.proven))return;
+    if((a.series || b.series) && (!a.proven || !b.proven || a.series!==b.series ||
+       b.block.cell!==a.block.cell+1))return;
+    if((a.shaped || b.shaped) && !lesson?.info?.shape)return;
     const operands=a.args.split(",");
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
     const labels=a.labels || b.labels;
@@ -298,6 +311,13 @@ export function review(book) {
     if(steps.some(x=>(x.args && x.args!==a.args) ||
        (x.index!==start && x.writes.some(k=>operands.includes(k)))))return;
     if(new Set([a.model,b.model,...steps.map(s=>s.model)].filter(Boolean)).size>1)return;
+    const summaries=steps.filter(s=>s.summary);
+    if(a.precomputed || b.precomputed || summaries.length){
+      if(!a.precomputed || !b.precomputed || !a.from || a.from!==b.from ||
+         summaries.length!==1 || steps.length!==3 || summaries[0]!==steps[1] ||
+         r.rows.map(v=>v.label).join(",")!=="0,1" ||
+         !checkSummary(summaries[0].summary,m,a.from))return;
+    }
     const run=[...steps.map(x=>x.order),b.order];
     const stale=run.some(n=>n!=null && (!Number.isSafeInteger(n) || n<=0)) ? "invalid" :
       !distance ? null : run.some(n=>n==null) ? "missing" :
@@ -310,11 +330,21 @@ export function review(book) {
     if(a.from && b.from===a.from)link.producer=a.from;
     if(a.from || b.from)link.origins=[...new Set([a.from,b.from].filter(Boolean))];
     if(steps.length>1)link.steps=steps.filter(s=>s.index!==a.block.cell).map(s=>({cell:s.index,run:s.order}));
-    if(lesson)link.lesson=lesson.method;
+    if(lesson?.method)link.lesson=lesson.method;
+    if(lesson?.info)Object.assign(link,lesson.info);
+    if(a.series){
+      link.series=a.series;
+      link.metricValues=5;
+      const row=a.block.matrix ? a:b;
+      if(row.captionConflict)Object.assign(link,{captionConflict:true,
+        captionMetric:row.captionMetric,captionYear:row.captionYear});
+    }
+    if(summaries.length)Object.assign(link,{metricValues:4,
+      uncheckedAuc:summaries[0].summary.uncheckedAuc});
     if(a.warning || b.warning)link.warning=true;
     if(a.figure || b.figure)link.figure=true;
     if(a.crossTab || b.crossTab)link.crossTab=true;
-    if(labels)link.orderedLabels=true;
+    if(labels || summaries.length)link.orderedLabels=true;
     candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
@@ -338,20 +368,25 @@ export function review(book) {
     if(plan.prepared)recent=[];
     const row=plan.records[0];
     if(row){
-      for(const step of recent)if(step.row)pair(step.row,row);
+
       // A lesson may contain formula cells that end the ordinary trace.
       // Reconstruct the entire interval, keeping the same ambiguity and
       // execution checks as every other candidate. Never jump a table.
-      const simple=!row.from && !plan.prepared && !plan.terminal && !row.warning;
-      if(simple && previous && i+1-previous.block.cell<=horizon &&
-         !recent.some(s=>s.row===previous)){
-        const lesson=metricPath(book.cells,previous,row);
-        if(lesson)pair(previous,row,lesson);
+      const simple=!row.from && !plan.prepared && !plan.terminal && !row.warning && !row.series;
+      let extended;
+      if(simple && previous && i+1-previous.block.cell<=horizon){
+        extended=interval(book.cells,previous,row);
+        if(!extended && !previous.shaped && !recent.some(s=>s.row===previous))
+          extended=metricPath(book.cells,previous,row);
+        if(extended)pair(previous,row,extended);
       }
-      previous=simple && row.block.matrix ? row : undefined;
+      for(const step of recent){
+        if(step.row && !(extended && step.row===previous))pair(step.row,row);
+      }
+      previous=(simple || row.shaped) ? row:undefined;
     }
     if(plan.terminal){recent=[];continue;}
-    recent.push({index:i+1,row,order,args:plan.scoreArgs,model:plan.model,writes:plan.writes,defs:plan.defs});
+    recent.push({index:i+1,row,order,args:plan.scoreArgs,summary:plan.summary,model:plan.model,writes:plan.writes,defs:plan.defs});
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};

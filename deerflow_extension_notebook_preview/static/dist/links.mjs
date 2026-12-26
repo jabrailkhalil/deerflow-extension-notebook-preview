@@ -453,3 +453,16 @@ export function isMetricHeading(text){
 }
 
 export {statements, variable, tableCall, score, metricImport, binding, matches};
+
+// Python's default float print is shortest-roundtrip. An explicit fixed
+// precision uses nearest-even on exact halfway values of the binary float.
+export function printed(value,digits) {
+  if(!digits)return Number.isInteger(value) ? value.toFixed(1) :
+    value<1e-4 ? value.toExponential().replace(/e-(\d)$/,"e-0$1") : String(value);
+  const d=Number(digits), scale=10**d;
+  if(value*2**(d+1)%2===1) {
+    const lower=Math.floor(value*scale);
+    value=(lower+lower%2)/scale;
+  }
+  return value.toFixed(d);
+}

@@ -53,6 +53,14 @@ is never decoded. A trailing cross-tabulation is checked as plain text only.
 These checks do not establish which class should be positive or whether the
 author supplied ground truth first.
 
+Replay also checks selected multiclass paths with per-class arrays, macro
+averages and explicit input lengths. A clearly marked teaching example in
+Markdown can be skipped. Its numbers never supply evidence for a link.
+When a cell stores a binary report and matrix together, the intervening
+score summary must agree with the counts. ROC AUC uses scores unavailable
+from the table and remains unverified. For paired season summaries Replay
+flags a single conflicting metric heading and shows both years.
+
 A new prediction, an unexplained output, an unsupported statement or a
 competing link stops automatic pairing. The UI shows the calls and their
 saved run numbers. This is static evidence. Edited outputs and changes in

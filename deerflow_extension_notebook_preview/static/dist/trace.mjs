@@ -3,6 +3,8 @@
 import {statements, variable, tableCall, score, metricImport, binding, matches,
   describe, isMetricHeading} from "./links.mjs";
 
+import {prepareMetrics, summaryMetrics} from "./precomputed.mjs";
+
 export const horizon=24;
 
 function lookup(name,history){
@@ -21,6 +23,13 @@ export function definitions(source,history,index,run,scope){
   // has no bindings but still participates in every order check.
   if(!lines.length && !source.trim().startsWith("#"))return;
   const defs=new Map(),from={cell:index,run};
+  if(scope.has("metrics") && lines.length===7){
+    const bundle=prepareMetrics(source,from);
+    if(bundle && ![...bundle.scoreArgs.split(","),bundle.probabilities].some(k=>lookup(k,history))){
+      for(const value of bundle.defs.values())value.proven=true;
+      return bundle;
+    }
+  }
   let scoreArgs;
   const reads=new Set();
   for(const line of lines){
@@ -63,6 +72,7 @@ export function displays(source,trace,expression,history,index,run){
     const prefix=expression ? "" : ref[2] || "";
     const block=trace.at(-1);
     if(saved.stat){
+      if(saved.precomputed)return;
       if(trace.length!==1 || prefix.includes("\\"))return;
       if(typeof block!=="string" || (prefix && !block.startsWith(prefix+" ")))return;
       const label=prefix.trimEnd().toLowerCase().replace(/ *(?:--?>|:)$/,"").replace(/[ _]score$/,"");
@@ -78,7 +88,11 @@ export function displays(source,trace,expression,history,index,run){
       if(trace[0]!==title || topic!==(saved.matrix?"confusion matrix":"classification report"))return;
     }else if(trace.length!==1)return;
     if(!matches(saved,block) || expression!==block.raw.startsWith("array("))return;
-    return {records:[{block,args:saved.args,api:saved.api,from:saved.from,proven:saved.proven}],writes:[]};
+    return {records:[{block,args:saved.args,api:saved.api,from:saved.from,proven:saved.proven,precomputed:saved.precomputed}],writes:[]};
+  }
+  if(!expression && lines?.length===5){
+    const multi=summaryMetrics(source,trace,name=>lookup(name,history));
+    if(multi)return multi;
   }
   const plan=describe(source,trace,expression);
   if(!plan)return;
@@ -89,7 +103,7 @@ export function displays(source,trace,expression,history,index,run){
     const stat=/^print\s*\(\s*(?:(['"])[^'"]*\1\s*,\s*)?(\w+)\s*\)$/.exec(line)?.[2];
     const input=stat && !plan.writes.includes(stat) && lookup(stat,history);
     if(!input)continue;
-    if(!input.stat || plan.records.some(r=>r.args!==input.args) || (plan.scoreArgs && plan.scoreArgs!==input.args))return;
+    if(input.precomputed || !input.stat || plan.records.some(r=>r.args!==input.args) || (plan.scoreArgs && plan.scoreArgs!==input.args))return;
     plan.scoreArgs=input.args;
   }
   // A local assignment followed by a display can be printed a second time.
@@ -134,6 +148,7 @@ export function caption(text,last){
 
 export function imported(value,scope){
   if(value.proven!=null)return value.proven;
+  if(value.api==="sklearn.metrics.")return scope.has("sklearn.metrics");
   if(value.api==="metrics.")return scope.has("metrics");
   return value.api==="" && scope.has((value.block?.matrix??value.matrix) ? "confusion_matrix":"classification_report");
 }
@@ -151,12 +166,20 @@ export function trackImports(scope,source,run,unique){
   for(const line of source.split(/\r?\n/)){
     if(/\b(?:confusion_matrix|classification_report)\s*\(/.test(line))called=true;
     if(called && /^from sklearn(?:\.metrics)? import /.test(line)){scope.clear();return;}
+    if(line.trimStart().startsWith("#"))continue;
+    if(line.trimEnd()==="import sklearn.metrics"){
+      if(called){scope.clear();return;}
+      scope.set("sklearn.metrics",true);
+      continue;
+    }
     const mod=/^from sklearn import (metrics|tree)\s*$/.exec(line);
     if(mod){scope.set(mod[1],true);continue;}
     const names=/^from sklearn\.metrics import ([a-z_]+(?:,\s*[a-z_]+)*)\s*$/.exec(line);
     if(names){for(const k of names[1].split(/,\s*/))if(["confusion_matrix","classification_report"].includes(k))scope.set(k,true);continue;}
     if(/\b(?:def|class)\s+(?:metrics|tree|classification_report|confusion_matrix)\b/.test(line))scope.clear();
-    const rest=line.replace(/\b(?:metrics\.(?:confusion_matrix|classification_report)|tree\.DecisionTreeClassifier|classification_report|confusion_matrix)\s*\(/g,"(");
+    const rest=line.replace(/\b(?:(?:sklearn\.)?metrics\.(?:confusion_matrix|classification_report|(?:accuracy|precision|recall|roc_auc|f1)_score)|tree\.DecisionTreeClassifier|classification_report|confusion_matrix)\s*\(/g,"(");
+    if(/\bsklearn\b/.test(rest) && !/^from sklearn(?:\.\w+)* import [\w, ]+$/.test(line))
+      scope.delete("sklearn.metrics");
     if(/\b(?:metrics|tree|classification_report|confusion_matrix)\b/.test(rest))scope.clear();
   }
 }
@@ -249,15 +272,4 @@ export function beforePlot(source,item,join){
   return {prefix};
 }
 
-// Python's default float print is shortest-roundtrip. An explicit fixed
-// precision uses nearest-even on exact halfway values of the binary float.
-export function printed(value,digits) {
-  if(!digits)return Number.isInteger(value) ? value.toFixed(1) :
-    value<1e-4 ? value.toExponential().replace(/e-(\d)$/,"e-0$1") : String(value);
-  const d=Number(digits), scale=10**d;
-  if(value*2**(d+1)%2===1) {
-    const lower=Math.floor(value*scale);
-    value=(lower+lower%2)/scale;
-  }
-  return value.toFixed(d);
-}
+export {printed} from "./links.mjs";

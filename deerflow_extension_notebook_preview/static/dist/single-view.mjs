@@ -55,6 +55,26 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     add(names, "span", t(" first and ", " 作为第一项，"));
     add(names, "code", predicted);
     add(names, "span", t(" second.", " 作为第二项。"));
+    if (link.series) add(note,"div",t("Season "+link.series,"赛季 "+link.series));
+    if (link.captionConflict) {
+      const flag=add(note,"div",t(link.captionMetric+" says "+link.captionYear+
+        ". The matrix and report both say "+link.series+". Check the heading.",
+        link.captionMetric+" 的标题写着 "+link.captionYear+"，矩阵和报告均为 "+link.series+"。请核对标题。"));
+      flag.dataset.captionWarning="";
+    }
+    if (link.shape) add(note,"div",t("Both saved input lengths match the "+link.shape+" samples.",
+      "保存的两个输入长度均与 "+link.shape+" 个样本一致。"));
+    if (link.metricValues) add(note,"div",t(link.metricValues===1 ? "One additional score matches the matrix." :
+      link.metricValues+" additional values match the matrix.", "另有 "+link.metricValues+" 个数值与矩阵一致。"));
+    if (link.uncheckedAuc) add(note,"div",t("AUC was printed separately. Checking it would require the original prediction scores.",
+      "AUC 单独输出。核对 AUC 需要原始预测分数。"));
+    if (link.exampleTable) {
+      const noteText=link.exampleDiffers ?
+        t("The example table in the notes has different counts. Only the two saved outputs were compared.",
+          "说明中的示例表与实际计数不同。仅比较两个已保存的输出。") :
+        t("I skipped the example table in the notes.", "已跳过说明中的示例表。");
+      add(note,"div",noteText).dataset.captionWarning="";
+    }
     if (link.warning) add(note, "div", t("sklearn warned that a class had no predicted samples. Precision is undefined for that class.",
       "sklearn 警告某类别没有预测样本，该类别的精确率未定义。"));
     if (link.lesson) add(note, "div", t("I checked the intermediate calculations against the matrix.",
@@ -281,6 +301,7 @@ const styles = `
 [data-single-review] pre { background:var(--nr-soft); padding:10px; overflow:auto; max-height:12rem;
   font:12px/1.5 ui-monospace,monospace; white-space:pre; margin:6px 0; border-radius:6px }
 [data-auto-link] { border-top:1px solid var(--nr-edge); padding-top:10px; margin-top:12px; font-size:13px }
+[data-caption-warning] { padding:8px 10px; margin:6px 0; border-left:3px solid #d99020; background:rgba(207,135,0,.1); font-weight:600 }
 [data-auto-link] header { font-weight:600; margin-bottom:4px }
 [data-auto-link] code { color:var(--nr-tone); background:var(--nr-tint); padding:1px 3px; border-radius:4px }
 [data-auto-link] details { border:none; padding:0; margin-top:8px }
