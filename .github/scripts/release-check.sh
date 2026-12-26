@@ -27,6 +27,7 @@ with zipfile.ZipFile(wheel) as archive:
     assert "deerflow_extension_notebook_preview/static/dist/classification.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/single.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/links.mjs" in names
+    assert "deerflow_extension_notebook_preview/static/dist/trace.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/single-view.mjs" in names
     for name in sorted(names):
         installed = dist.locate_file(name).resolve()

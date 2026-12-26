@@ -29,15 +29,19 @@ assignment does not establish that the predictions came from the same run.
 Replay connects printed tables by matching both variable names in order,
 before checking any numbers. It follows simple Python calls, locally printed
 assignments and a small set of display options. A bare confusion matrix
-must have one plain NumPy result with the same execution counter. A cell
-that assigns both results can also be followed by two distinct print cells
-in either order. The source view then includes all three cells.
-Replay can cross up to five intervening cells containing ordinary metric
-headings, simple sklearn metric imports, scalar scores or tables for a
-different model. If two matrices precede two reports, it follows each
-prediction variable separately. An assignment to either input breaks its link.
+must have one plain NumPy result with the same execution counter. The
+matrix and report may be assigned separately, aliased and displayed in
+either order. The source view shows the intervening code and the original
+assignments. From the first calculation to the final display Replay follows
+at most 24 cell boundaries, counting Markdown as well as code.
+
+Recognized steps include metric headings, short explanations of a matrix,
+sklearn metric imports, scalar scores and tables for independent predictions.
+Replay preserves a recognized undefined-precision warning on a partial
+check and can skip a terminal PNG plot after printed counts. It never uses
+the image as data. An assignment to either input breaks the link.
 Cross-cell links need consecutive, unique positive execution counts. For
-legacy adjacent cells only, two explicit null counts are also accepted.
+legacy adjacent direct calls only, two explicit null counts are also accepted.
 A new prediction, an unexplained output, an unsupported statement or a
 competing link stops automatic pairing. The UI shows the calls and their
 saved run numbers. This is static evidence. Edited outputs and changes in

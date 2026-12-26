@@ -1,6 +1,6 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
 import { readClassificationReport } from "./classification.mjs";
-import { describe, isMetricHeading, storedTables, metricImportsOnly } from "./links.mjs";
+import {horizon, definitions, displays, caption, trackImports, warningText, beforePlot, imported} from "./trace.mjs";
 
 const cap = 8 * 1024 * 1024;
 function join(parts, max) {
@@ -148,12 +148,12 @@ function expressions(source) {
     });
 }
 
-function collect(cell,index,out,budget,saved){
+function collect(cell,index,out,budget,history,source,scope){
   const limited=()=>{out.limited=true;};
-  const source=join(cell.source,32768);
   const items=cell.outputs;
   if (!Array.isArray(items) || !items.length) {
-    if(Array.isArray(items) && !items.length && metricImportsOnly(source))return {records:[]};
+    const plan=Array.isArray(items) && definitions(source,history,index,cell.execution_count,scope);
+    if(plan)return plan;
     if(expressions(source).some(Boolean))out.missing.push(index);
     return;
   }
@@ -161,6 +161,7 @@ function collect(cell,index,out,budget,saved){
   if(items.length>2048){limited();return;}
   let plain=true,raw="",chunks=[],newlines=0,failed=false;
   const found=[],trace=[];
+  let warning=false,figure=false;
   const expression=Number.isSafeInteger(cell.execution_count) && cell.execution_count>0 &&
     items.length===1 && items[0]?.output_type==="execute_result" &&
     items[0].execution_count===cell.execution_count && Object.keys(items[0].data??{}).length===1;
@@ -201,6 +202,13 @@ function collect(cell,index,out,budget,saved){
     if(failed)break;
     const stream=item?.output_type==="stream" && item.name==="stdout";
     if(!stream) {
+      if(plain && j===items.length-1 && raw){
+        if(item?.output_type==="stream" && item.name==="stderr" && warningText(join(item.text,8192))){
+          warning=true;continue;
+        }
+        const prefix=beforePlot(source,item,join);
+        if(prefix){source=prefix;figure=true;continue;}
+      }
       plain=false;
       if(item?.output_type==="stream" && item.name==="stderr")continue;
       flush();
@@ -220,9 +228,13 @@ function collect(cell,index,out,budget,saved){
   if(!failed)flush();
   if(failed || found.length>2)return;
   if((plain || expression) && !found.some(block=>block.prefix)){
-    const plan=describe(source,trace,expression,saved);
-    if(plan){
-      for(const row of plan.records)row.order=cell.execution_count;
+    const plan=displays(source,trace,expression,history,index,cell.execution_count);
+    if(plan && (!warning || plan.records.some(r=>!r.block.matrix)) &&
+       (!figure || plan.records.some(r=>r.block.matrix))){
+      for(const row of plan.records)Object.assign(row,{order:cell.execution_count,warning,figure});
+      for(const row of plan.records)row.proven=imported(row,scope);
+      if(plan.defs)for(const value of plan.defs.values())value.proven=imported(value,scope);
+      plan.terminal=figure;
       return plan;
     }
   }
@@ -252,61 +264,60 @@ export function review(book) {
     const n=cell?.execution_count;
     if(cell?.cell_type==="code" && n!=null)frequencies.set(n,(frequencies.get(n)||0)+1);
   }
-  function pair(a,b,between=[]){
-    if(a.from!==b.from || a.api!==b.api || a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
+  const imports=new Map();
+  let recent=[];
+  function pair(a,b){
+    if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix ||
+       (a.model && b.model && a.model!==b.model))return;
+    if(a.api!==b.api && (!a.proven || !b.proven))return;
     const operands=a.args.split(",");
-    if(between.some(x=>(x.args && x.args!==a.args) || operands.includes(x.write)))return;
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
-    const run=[a.order,...between.map(x=>x.order),b.order];
     const distance=Math.abs(m.cell-r.cell);
+    const start=Math.min(a.from?.cell??a.block.cell,b.from?.cell??b.block.cell);
+    const steps=recent.filter(s=>s.index>=start);
+    if(distance && (steps[0]?.index!==start || b.block.cell-start>horizon))return;
+    // The preparation of the first call may create its prediction vector.
+    // No later step (even before the first print) may replace an operand.
+    if(steps.some(x=>(x.args && x.args!==a.args) ||
+       (x.index!==start && x.writes.some(k=>operands.includes(k)))))return;
+    const run=[...steps.map(x=>x.order),b.order];
     const valid=n=>n==null || (Number.isSafeInteger(n) && n>0);
-    const legacy=distance===1 && run.every(n=>n===null);
+    const legacy=distance===1 && !a.from && !b.from && run.every(n=>n===null);
     const stale=run.some(n=>!valid(n)) || (distance>0 && !legacy &&
-      run.some((n,i)=>n==null || frequencies.get(n)!==1 || n!==a.order+i));
-    const [actual,predicted]=a.args.split(",");
+      run.some((n,i)=>n==null || frequencies.get(n)!==1 || n!==run[0]+i));
+    const [actual,predicted]=operands;
     const link={actual,predicted,via:distance===0?"same":distance===1?"adjacent":"bridge",
       skipped:Math.max(0,distance-1),matrixRun:(a.block.matrix ? a.order:b.order)??null,
       reportRun:(a.block.matrix ? b.order:a.order)??null};
-    if(a.from)link.producer=a.from;
+    if(a.from && b.from===a.from)link.producer=a.from;
+    if(a.from || b.from)link.origins=[...new Set([a.from,b.from].filter(Boolean))];
+    if(steps.length>1)link.steps=steps.filter(s=>s.index!==a.block.cell).map(s=>({cell:s.index,run:s.order}));
+    if(a.warning || b.warning)link.warning=true;
+    if(a.figure || b.figure)link.figure=true;
     candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
-  const stored=new Map();
-  // Keep the entire small window. A different model can have its own
-  // open pair. Repeated candidates for the same table remain ambiguous.
-  let recent=[];
   for(const [i,cell] of book.cells.entries()){
     if(!cell || !["code","markdown","raw"].includes(cell.cell_type))throw new TypeError("Invalid cell");
-    recent=recent.filter(step=>i+1-step.index<=6);
+    recent=recent.filter(step=>i+1-step.index<=horizon);
     if(cell.cell_type==="markdown" && cell.execution_count==null && !cell.outputs?.length &&
-       isMetricHeading(join(cell.source,256)))continue;
-    if(cell.cell_type==="code" && Array.isArray(cell.outputs) && !cell.outputs.length &&
-       Number.isSafeInteger(cell.execution_count) && cell.execution_count>0 && i+2<book.cells.length){
-      const triple=book.cells.slice(i,i+3);
-      if(triple.every((c,j)=>c?.cell_type==="code" && c.execution_count===cell.execution_count+j &&
-        frequencies.get(c.execution_count)===1 && (!j || c.outputs?.length))){
-        const calls=storedTables(...triple.map(c=>join(c.source,16384)));
-        if(calls){
-          const from={cell:i+1,run:cell.execution_count};
-          calls.forEach((call,j)=>stored.set(i+j+1,{call,from}));
-        }
-      }
-    }
-    const plan=cell.cell_type==="code" && collect(cell,i+1,out,budget,stored.get(i));
+       caption(join(cell.source,384),recent.at(-1)))continue;
+    const code=cell.cell_type==="code";
+    const source=code ? join(cell.source,32768) : null;
+    const order=cell.execution_count;
+    if(code)trackImports(imports,source,order,frequencies.get(order)===1);
+    const plan=code && collect(cell,i+1,out,budget,recent,source,imports);
     if(out.limited)break;
     if(!plan || plan.records.length===2){
-      if(plan)pair(...plan.records);
       recent=[];
+      if(plan)pair(...plan.records);
       continue;
     }
     if(plan.prepared)recent=[];
     const row=plan.records[0];
-    if(row){
-      for(const [j,step] of recent.entries()){
-        if(step.row)pair(step.row,row,recent.slice(j+1));
-      }
-    }
-    recent.push({index:i+1,row,order:cell.execution_count,args:plan.scoreArgs,write:plan.write});
+    if(row)for(const step of recent)if(step.row)pair(step.row,row);
+    if(plan.terminal){recent=[];continue;}
+    recent.push({index:i+1,row,order,args:plan.scoreArgs,writes:plan.writes,defs:plan.defs});
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};
@@ -316,7 +327,7 @@ export function review(book) {
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
     const result=compare(m,r);
     if(result){
-      if(stale || !python)out.suggested.push(result);
+      if(stale || !python || (link.warning && !result.undefinedPrecision))out.suggested.push(result);
       else out.checked.push({...result,link});
     }
   }

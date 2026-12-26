@@ -1,0 +1,173 @@
+// Static provenance for a small subset of Python. A saved value may cross
+// cells only through statements whose reads and writes we can account for.
+import {statements, variable, tableCall, score, metricImport, binding, matches,
+  describe, isMetricHeading} from "./links.mjs";
+
+export const horizon=24;
+
+function lookup(name,history){
+  for(let i=history.length-1;i>=0;i--){
+    const step=history[i];
+    if(step.writes.includes(name))return step.defs?.get(name);
+  }
+}
+
+// Keep the original creation site even through result aliases. Only metric
+// calls, direct aliases of known results and exact metric imports are inert.
+export function definitions(source,history,index,run,scope){
+  const lines=statements(source);
+  if(!lines?.length || lines.length>16)return;
+  const defs=new Map(),from={cell:index,run};
+  let scoreArgs;
+  const reads=new Set();
+  for(const line of lines){
+    if(metricImport(line))continue;
+    const a=binding.exec(line);
+    if(!a || !variable(a[1]) || defs.has(a[1]) || reads.has(a[1]))return;
+    const [,dest,rhs]=a;
+    const s=score.exec(rhs);
+    let value;
+    if(s){
+      if(!variable(s[1]) || !variable(s[2]) || s[1]===s[2])return;
+      value={stat:rhs.split("_")[0],args:s[1]+","+s[2],from};
+    }else if(variable(rhs)){
+      value=defs.get(rhs) || lookup(rhs,history);
+      if(!value || rhs===dest)return;
+    }else{
+      const call=tableCall(rhs);
+      if(!call)return;
+      value={...call,from,proven:imported(call,scope)};
+    }
+    const names=value.args.split(",");
+    if(names.some(k=>k===dest || defs.has(k) || lookup(k,history)))return;
+    if(value.stat){
+      if(scoreArgs && scoreArgs!==value.args)return;
+      scoreArgs=value.args;
+    }
+    names.forEach(k=>reads.add(k));
+    defs.set(dest,value);
+  }
+  return {defs,records:[],scoreArgs,writes:[...defs.keys()]};
+}
+
+export function displays(source,trace,expression,history,index,run){
+  const lines=statements(source);
+  const ref=lines?.length===1 && (expression ? /^(\w+)$/.exec(lines[0]) :
+    /^print\s*\(\s*(?:(['"])([A-Za-z0-9 _-]{1,48}:?)\1\s*,\s*)?(\w+)\s*\)$/.exec(lines[0]));
+  const name=ref && (expression ? ref[1] : ref[3]);
+  const saved=name && lookup(name,history);
+  if(saved){
+    const block=trace[0],prefix=expression ? "" : ref[2] || "";
+    if(trace.length!==1)return;
+    if(saved.stat){
+      if(typeof block!=="string" || (prefix && !block.startsWith(prefix+" ")))return;
+      const label=prefix.toLowerCase().replace(/(?:[ _]score)?:?$/,"");
+      if(label && label!=="score" && label!==saved.stat)return;
+      const v=block.slice(prefix.length).trim();
+      if(!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v) || !(Number(v)<=1))return;
+      return {records:[],scoreArgs:saved.args,writes:[]};
+    }
+    if(prefix || !matches(saved,block) || expression!==block.raw.startsWith("array("))return;
+    return {records:[{block,args:saved.args,api:saved.api,from:saved.from,proven:saved.proven}],writes:[]};
+  }
+  const plan=describe(source,trace,expression);
+  if(!plan)return;
+  for(const record of plan.records){
+    if(record.args.split(",").some(key=>lookup(key,history) && !plan.writes.includes(key)))return;
+  }
+  if(lines?.length>1)for(const line of lines){
+    const stat=/^print\s*\(\s*(?:(['"])[^'"]*\1\s*,\s*)?(\w+)\s*\)$/.exec(line)?.[2];
+    const input=stat && !plan.writes.includes(stat) && lookup(stat,history);
+    if(!input)continue;
+    if(!input.stat || plan.records.some(r=>r.args!==input.args) || (plan.scoreArgs && plan.scoreArgs!==input.args))return;
+    plan.scoreArgs=input.args;
+  }
+  // A local assignment followed by a display can be printed a second time.
+  // Remember it as well so the first display never wins by accident.
+  if(plan?.records.length===1 && plan.write){
+    const r=plan.records[0];
+    plan.defs=new Map([[plan.write,{matrix:!!r.block.matrix,args:r.args,api:r.api,from:{cell:index,run}}]]);
+  }
+  return plan;
+}
+
+// An explicit backward reference to the matrix may span a short explanatory
+// paragraph. No Markdown headings, links, code, new experiments or splits.
+export function caption(text,last){
+  if(isMetricHeading(text))return true;
+  if(!text || !last?.row?.block.matrix || text.length>384)return false;
+  const prose=text.trim();
+  return /^(?:(?:the )?(?:above|previous|preceding) confusion matrix|(?:as )?shown in the confusion matrix above)\b/i.test(prose) &&
+    /^[a-z0-9 ,.%()+/=!-]+$/i.test(prose) &&
+    /\b(?:classified|predicted|correctly|misclassified|false positives?|true negatives?)\b/i.test(prose) &&
+    !/\b(?:split|fold|test|training|model|dataset|validation|new|another|next|other|different|classifier|experiment|switch|change|now|svm|tree|forest|knn|logistic|run)\b/i.test(prose);
+}
+
+export function imported(value,scope){
+  if(value.proven!=null)return value.proven;
+  if(value.api==="metrics.")return scope.has("metrics");
+  return value.api==="" && scope.has((value.block?.matrix??value.matrix) ? "confusion_matrix":"classification_report");
+}
+
+// A separately imported, unqualified name can share sklearn.metrics with
+// a qualified call only while that explicit import history stays intact.
+export function trackImports(scope,source,run,unique){
+  if(!source || !unique || !Number.isSafeInteger(run) || run<=0 ||
+    /[\p{Cf};\\]\s*$|'''|"""|\b(?:exec|eval|globals|locals|setattr|delattr|reload)\s*\(|import\s+\*|^\s*[!%]/mu.test(source)){
+    scope.clear();return;
+  }
+  if(scope.get("run")!==run-1)scope.clear();
+  scope.set("run",run);
+  let called=false;
+  for(const line of source.split(/\r?\n/)){
+    if(/\b(?:confusion_matrix|classification_report)\s*\(/.test(line))called=true;
+    if(called && /^from sklearn(?:\.metrics)? import /.test(line)){scope.clear();return;}
+    const mod=/^from sklearn import (metrics|tree)\s*$/.exec(line);
+    if(mod){scope.set(mod[1],true);continue;}
+    const names=/^from sklearn\.metrics import ([a-z_]+(?:,\s*[a-z_]+)*)\s*$/.exec(line);
+    if(names){for(const k of names[1].split(/,\s*/))if(["confusion_matrix","classification_report"].includes(k))scope.set(k,true);continue;}
+    if(/\b(?:def|class)\s+(?:metrics|tree|classification_report|confusion_matrix)\b/.test(line))scope.clear();
+    const rest=line.replace(/\b(?:metrics\.(?:confusion_matrix|classification_report)|tree\.DecisionTreeClassifier|classification_report|confusion_matrix)\s*\(/g,"(");
+    if(/\b(?:metrics|tree|classification_report|confusion_matrix)\b/.test(rest))scope.clear();
+  }
+}
+
+export function warningText(text){
+  if(!text || text.length>8192)return false;
+  const lines=text.replaceAll("\r\n","\n").trimEnd().split("\n");
+  if(lines.length%2 || lines.length>12)return false;
+  for(let i=0;i<lines.length;i+=2){
+    if(!/^[\w. :/\\-]{0,512}sklearn[\\/]metrics[\\/]_classification\.py:\d{1,6}: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0\.0 in labels with no predicted samples\. Use \x60zero_division\x60 parameter to control this behavior\.$/.test(lines[i]) ||
+      !/^  _warn_prf\(average, modifier, msg_start, len\(result\)\)$/.test(lines[i+1]))return false;
+  }
+  return true;
+}
+
+// A saved PNG after the printed table is never used as evidence. Require
+// a terminal, read-only rendering of exactly that table and no other MIME.
+export function beforePlot(source,item,join){
+  const data=item?.data;
+  if(!source || item?.output_type!=="display_data" || !data || Object.keys(data).length!==2 ||
+     !/^<Figure size \d{1,5}x\d{1,5} with [1-9]\d? Axes>$/.test(join(data["text/plain"],128)))return;
+  const png=join(data["image/png"],1048576);
+  if(!png || !/^iVBORw0KGgo[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(png))return;
+  const lines=source.replaceAll("\r\n","\n").split("\n").filter(x=>x.trim()).map(x=>x.trimEnd());
+  const start=lines.findIndex(x=>/^plt\.(?:figure|imshow)\(/.test(x));
+  if(start<2 || lines.at(-1)!=="plt.show()")return;
+  const prefix=lines.splice(0,start).join("\n");
+  const matrix=lines.find(s=>s.startsWith("plt.imshow("));
+  const name=/^plt\.imshow\((\w+)\)$/.exec(matrix)?.[1];
+  if(!name || !variable(name))return;
+  const program=statements(prefix);
+  if(!program?.some(s=>{const a=binding.exec(s);return a && a[1]===name && tableCall(a[2])?.matrix;}))return;
+  const literal=/^plt\.(?:title|xlabel|ylabel)\((['"])[a-zA-Z _-]{1,60}\1\)$/;
+  const loop=["for i in range(len("+name+")):","    for j in range(len("+name+")):",
+    "        plt.text(j, i, "+name+"[i][j], ha='center', va='center')"];
+  for(let i=0;i<lines.length-1;i++){
+    const s=lines[i];
+    if(s===matrix || s==="plt.figure()" || s==="plt.colorbar()" || literal.test(s))continue;
+    if(!loop.every((l,j)=>lines[i+j]===l))return;
+    i+=2;
+  }
+  return prefix;
+}

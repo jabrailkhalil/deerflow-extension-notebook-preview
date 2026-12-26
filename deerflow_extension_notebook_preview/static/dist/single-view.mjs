@@ -38,9 +38,12 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     const {actual, predicted, via, skipped, matrixRun, reportRun} = link;
     const cells = [[matrixCell, matrixRun]];
     if (reportCell !== matrixCell) cells.push([reportCell, reportRun]);
-    if(link.producer)cells.push([link.producer.cell,link.producer.run]);
+    for (const step of [...(link.origins??[]),...(link.steps??[])]) {
+      if (!cells.some(([n])=>n===step.cell)) cells.push([step.cell,step.run]);
+    }
     cells.sort(([a], [b]) => a - b);
     const reason = link.producer ? t("Two saved results from one cell", "两个结果出自同一单元格") :
+      link.origins ? t("Saved result printed later", "后续单元格输出的已保存结果") :
       via === "same" ? t("Same cell", "同一单元格") :
       via === "adjacent" ? t("Adjacent cells", "相邻单元格") :
         t(skipped === 1 ? "1 intervening cell" : skipped+" intervening cells", "中间隔了 "+skipped+" 个单元格");
@@ -52,6 +55,10 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     add(names, "span", t(" first and ", " 作为第一项，"));
     add(names, "code", predicted);
     add(names, "span", t(" second.", " 作为第二项。"));
+    if (link.warning) add(note, "div", t("sklearn warned that a class had no predicted samples. Precision is undefined for that class.",
+      "sklearn 警告某类别没有预测样本，该类别的精确率未定义。"));
+    if (link.figure) add(note, "div", t("I checked the printed counts. The accompanying image was skipped.",
+      "已核对打印的计数，未分析附图。"));
     add(note, "div", cells.map(([n, run]) => cell(n) +
       (run == null ? "" : t(" (execution "+run+")", "（执行序号 "+run+"）"))).join(" → "));
     if(cells.length>1 && cells.some(([,run])=>run==null)){

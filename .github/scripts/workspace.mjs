@@ -402,6 +402,56 @@ try {
   await reset();
   console.log("Independent interleaved model links passed.");
 
+  // The matrix predates seven intervening cells. Keep both saved tables
+  // and every execution count identical when replacing one read-only step.
+  const heading = source => ({cell_type:"markdown", metadata:{}, source});
+  const producer = "cm = confusion_matrix(y_test, y_pred)";
+  const display = "print(cm)";
+  for (const reassign of [false, true]) {
+    const cells = [
+      code(producer, "", 12),
+      heading("## Evaluation"),
+      code("from sklearn.metrics import accuracy_score", "", 13),
+      code("score = accuracy_score(y_test, y_pred)", "", 14),
+      code("print(score)", "0.9333333333333333\n", 15),
+      heading("## Classification metrics"),
+      code(reassign ? "y_pred = other_predictions" : "from sklearn.metrics import classification_report", "", 16),
+      heading("## Confusion matrix"),
+      code(display, inconsistent, 17),
+      heading("## Classification report"),
+      code(reportSource, report, 18),
+    ];
+    await pick("first", "delayed-matrix.ipynb", Buffer.from(JSON.stringify({
+      nbformat:4, nbformat_minor:4, metadata:{language_info:{name:"python"}}, cells,
+    })));
+    await single.click();
+    const panel = workspace.locator('[data-single-review="ready"]');
+    await panel.waitFor({timeout:15000});
+    if (reassign) {
+      assert.equal(await panel.locator("[data-single-pair], [data-auto-link]").count(), 0);
+      assert.match(await panel.innerText(), /No tables were paired automatically/);
+      for (const kind of ["matrix", "report"]) {
+        const menu = panel.locator("[data-block=" + kind + "]");
+        assert.equal(await menu.locator("option").count(), 2);
+        assert.equal(await menu.inputValue(), "");
+      }
+    } else {
+      const card = panel.locator("[data-single-pair=conflict]");
+      assert.deepEqual(await card.locator("small").allTextContents(), ["Matrix · Cell 9", "Report accuracy · Cell 11"]);
+      const evidence = card.locator("[data-auto-link]");
+      assert.equal(await evidence.count(), 1);
+      await evidence.locator("summary", {hasText:"View saved code"}).click();
+      const excerpts = await evidence.locator("pre:visible").allTextContents();
+      const required = [producer, display, reportSource];
+      assert.deepEqual(excerpts.filter(source => required.includes(source)), required);
+      assert.doesNotMatch(await evidence.locator("details").innerText(), /\bCell (?:2|6|8|10)\b/);
+      assert(excerpts.every(source => cells.some(cell => cell.cell_type === "code" && cell.source === source)));
+      await shot(panel, "delayed-matrix");
+    }
+    await reset();
+  }
+  console.log("Delayed matrix source and reassignment controls passed.");
+
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
     cell.outputs = [];

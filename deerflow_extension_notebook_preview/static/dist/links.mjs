@@ -2,7 +2,7 @@
 // positions, never to the values of the metrics. Do not execute input code.
 const keywords = new Set(("False None True and as assert async await break class continue " +
   "def del elif else except finally for from global if import in is lambda nonlocal " +
-  "not or pass raise return try while with yield print metrics skmetrics sklearn confusion_matrix classification_report " +
+  "not or pass raise return try while with yield print round metrics skmetrics sklearn confusion_matrix classification_report " +
   "accuracy_score recall_score precision_score f1_score roc_auc_score").split(" "));
 const variable = s=>/^[A-Za-z_]\w{0,99}$/.test(s) && !keywords.has(s);
 const score = /^(?:accuracy|precision|recall|f1)_score\(\s*(\w+)\s*,\s*(\w+)\s*\)$/;
@@ -70,10 +70,7 @@ function tableCall(s) {
   return item;
 }
 
-function heading(s){
-  const key=s.trim().replace(/[: ]+$/,"").trim().toLowerCase();
-  if(key==="confusion matrix" || key==="classification report")return key;
-}
+const heading=/^(?:(svm|logistic regression|random forest|decision tree|knn|naive bayes) )?(confusion matrix|classification report) *:?$/i;
 function literal(s){
   const m=/^(['"])([^'"]*)\1$/.exec(s);
   if(m && !/\\(?!n)/.test(m[2]))return m[2].replace(/\\n/g,"\n").trim();
@@ -92,120 +89,175 @@ function matches(call,block){
     (!call.names || (call.names.length===block.n && call.names.every((name,i)=>name===block.rows[i].label)));
 }
 
-// Support an explicit two-result producer followed by two plain consumers.
-// No global name lookup: a stored result never crosses unrelated statements.
-export function storedTables(producer,first,second){
-  const lines=statements(producer);
-  if(!lines)return;
-  while(lines.length && metricImport(lines[0]))lines.shift();
-  if(lines.length!==2)return;
-  const vars=new Map();
-  for(const line of lines){
-    const a=binding.exec(line);
-    if(!a || !variable(a[1]) || vars.has(a[1]))return;
-    const call=tableCall(a[2]);
-    if(!call)return;
-    vars.set(a[1],call);
-  }
-  const [a,b]=vars.values();
-  if(a.matrix===b.matrix || a.api!==b.api || a.args!==b.args || a.args.split(",").some(key=>vars.has(key)))return;
-  const result=[];
-  for(const s of [first,second]){
-    const body=statements(s);
-    if(body?.length!==1)return;
-    const name=display.exec(body[0])?.[1];
-    if(!vars.has(name))return;
-    result.push(vars.get(name));vars.delete(name);
-  }
-  return result;
-}
-
 // Common estimator construction is allowed only before the first output.
 // No user-defined functions, callbacks, unpacking or nested arguments.
+const estimators=new Map([
+  ["SVC","svm"],["LinearSVC","svm"],["svm.SVC","svm"],["svm.LinearSVC","svm"],
+  ["LogisticRegression","logistic regression"],["KNeighborsClassifier","knn"],
+  ["DecisionTreeClassifier","decision tree"],["tree.DecisionTreeClassifier","decision tree"],
+  ["RandomForestClassifier","random forest"],["GaussianNB","naive bayes"],["MultinomialNB","naive bayes"],
+  ["GradientBoostingClassifier","gradient boosting"],["AdaBoostClassifier","adaboost"],["XGBClassifier","xgboost"]
+]);
 function estimator(rhs){
-  const m=/^(?:SVC|LinearSVC|LogisticRegression|KNeighborsClassifier|DecisionTreeClassifier|RandomForestClassifier|GaussianNB|MultinomialNB|GradientBoostingClassifier|AdaBoostClassifier|XGBClassifier)\(([^()]*)\)$/.exec(rhs);
-  if(!m)return false;
-  if(!m[1].trim())return true;
+  const m=/^([\w.]+)\(([^()]*)\)$/.exec(rhs);
+  if(!m || !estimators.has(m[1]))return;
+  if(!m[2].trim())return estimators.get(m[1]);
   const seen=new Set();
-  for(const field of m[1].trim().replace(/,$/,"").split(",")){
+  for(const field of m[2].trim().replace(/,$/,"").split(",")){
     const opt=/^([A-Za-z_]\w*)\s*=\s*(True|False|None|-?\d+(?:\.\d+)?|'[\w.-]+'|"[\w.-]+")$/.exec(field.trim());
-    if(!opt || !variable(opt[1]) || seen.has(opt[1]))return false;
+    if(!opt || !variable(opt[1]) || seen.has(opt[1]))return;
     seen.add(opt[1]);
   }
-  return true;
+  return estimators.get(m[1]);
+}
+
+// Peel off at most one model, fit, prediction and optional positive-class
+// probability. A fitted model and both prediction calls must have one owner.
+function preparation(lines,writes){
+  let owner,proba;
+  const init=binding.exec(lines[0]);
+  const best=init && /^(\w+)\.best_estimator_$/.exec(init[2]),model=init && estimator(init[2]);
+  if(best || model){
+    owner=init[1];
+    if(!variable(owner))return;
+    writes.add(owner);
+    lines.shift();
+    if(best){
+      if(!variable(best[1]) || best[1]===owner)return;
+    }else{
+      const fit=/^(\w+)\.fit\(\s*(\w+)\s*,\s*(\w+)(?:\.ravel\(\))?\s*\)$/.exec(lines.shift());
+      if(!fit || fit[1]!==owner || ![fit[2],fit[3]].every(x=>variable(x) && x!==owner))return;
+    }
+  }
+  const predict=/^(\w+)\s*=\s*(\w+)\.predict\(\s*(\w+)\s*\)$/.exec(lines[0]);
+  if(!predict)return owner ? undefined : {};
+  const [,predicted,object,features]=predict;
+  if(![predicted,object,features].every(variable) || new Set(predict.slice(1)).size!==3 ||
+     (owner && owner!==object))return;
+  lines.shift();
+  writes.add(predicted);
+  const probability=/^(\w+)\s*=\s*(\w+)\.predict_proba\(\s*(\w+)\s*\)\[\s*:\s*,\s*1\s*\]$/.exec(lines[0]);
+  if(probability){
+    proba=probability[1];
+    if(!variable(proba) || predict.includes(proba) || probability[2]!==object || probability[3]!==features)return;
+    lines.shift();
+    writes.add(proba);
+  }
+  return {predicted,proba,model};
+}
+
+// A literal heading and one bounded integer vector. A NumPy display may
+// contain a single interior ellipsis. A list must be completely printed.
+function vector(line,label,list){
+  if(typeof line!=="string" || line.length>32768 || !line.startsWith(label+" [") || !line.endsWith("]"))return false;
+  const tokens=line.slice(label.length+2,-1).trim().split(list ? ", " : / +/,4097);
+  const gap=tokens.indexOf("...");
+  return tokens.length<=4096 && tokens.every((s,i)=>/^(?:0|[1-9]\d{0,7})$/.test(s) ||
+    (!list && i===gap && i>0 && i<tokens.length-1));
+}
+
+function formattedAccuracy(body,name,line){
+  const f=/^f(['"])(accuracy(?: score)?: )\{(\w+)(\s*\*\s*100)?:\.([1-6])([f%])\}(%?)\1$/i.exec(body);
+  if(!f || f[3]!==name || !!f[4]!==!!f[7] || (f[4] && f[6]==="%") ||
+     typeof line!=="string" || !line.startsWith(f[2]))return false;
+  const percent=f[6]==="%" || !!f[7];
+  if(percent!==line.endsWith("%"))return false;
+  const value=line.slice(f[2].length,line.length-Number(percent));
+  return /^(?:0|[1-9]\d{0,2})\.\d{1,6}$/.test(value) &&
+    value.split(".")[1].length===Number(f[5]) && Number(value)<=(percent?100:1);
 }
 
 // A trace contains exact table locations and individual non-table lines.
 // Distinguish an unexplained log from a label or score printed by the code.
-export function describe(source,trace,expression=false,saved) {
-  if(saved){
-    if(!expression && trace.length===1 && matches(saved.call,trace[0]) && !trace[0].raw.startsWith("array("))
-      return {records:[{block:trace[0],args:saved.call.args,from:saved.from}]};
-    return;
-  }
+export function describe(source,trace,expression=false) {
   const lines=statements(source);
   if(!lines?.length || trace.length>64)return;
-  let index=0,prepared=false,pending,scoreArgs,logs=0;
-  const records=[];
-  const printed=s=>{
+  while(lines.length && metricImport(lines[0]))lines.shift();
+  const writes=new Set(),prep=preparation(lines,writes);
+  if(!prep || !lines.length)return;
+  const prepared=!!prep.predicted;
+  let index=0,scoreArgs,logs=0,write,operands,label,accuracy,matrix,vectors=0,auc=false;
+  let model=prep.model;
+  const records=[],pending=new Map(),counts=new Map();
+  function sameInputs(args){
+    if(operands && args!==operands)return false;
+    const [a,b]=args.split(",");
+    if(!variable(a) || !variable(b) || a===b || (prepared && b!==prep.predicted) ||
+       writes.has(a) || (!prepared && writes.has(b)))return false;
+    operands=args;
+    return true;
+  }
+  function printed(s){
     if(!s)return true;
-    const label=heading(s);
-    return label && typeof trace[index]==="string" && heading(trace[index++])===label;
-  };
-  function acceptScore(args, prefix=""){
+    const h=heading.exec(s);
+    if(!h || label || trace[index++]!==s)return false;
+    if(h[1]){
+      const name=h[1].toLowerCase();
+      if(model && name!==model)return false;
+      model=name;
+    }
+    label=h[2].toLowerCase();
+    return true;
+  }
+  function acceptScore(args,prefix="",digits){
     const value=trace[index++];
     if(typeof value!=="string" || (prefix && !value.startsWith(prefix+" ")) ||
-       !scalar.test(value.slice(prefix.length).trim()) || (args && scoreArgs && args!==scoreArgs))return false;
+       (args && !sameInputs(args)))return false;
+    const text=value.slice(prefix.length).trim();
+    if(!scalar.test(text) || !Number.isFinite(Number(text)) ||
+       (args && (Number(text)<0 || Number(text)>1)) ||
+       (digits && (!/^[01]\.\d{1,6}$/.test(text) || text.length>digits+2)))return false;
     logs++;
     if(args)scoreArgs=args;
     return true;
   }
+  function entry(s){
+    const ref=/^(\w+)\[\s*([01])\s*,\s*([01])\s*\]$/.exec(s);
+    if(ref && matrix && ref[1]===matrix.dest && matrix.block.n===2)
+      return matrix.block.matrix[ref[2]][ref[3]];
+  }
   if(expression){
     // Jupyter displays only the last expression. A local assignment must
     // be followed immediately by the same name, never a second expression.
-    while(lines.length && metricImport(lines[0]))lines.shift();
-    if(trace.length!==1 || !lines.length || lines.length>2)return;
+    if(trace.length!==1 || lines.length>2)return;
     const dest=lines.length===2 ? binding.exec(lines[0]) : null;
-    if(lines.length===2 && (!dest || !variable(dest[1]) || lines[1]!==dest[1]))return;
+    if(lines.length===2 && (!dest || !variable(dest[1]) || lines[1]!==dest[1] || writes.has(dest[1])))return;
     const call=tableCall(dest ? dest[2] : lines[0]),block=trace[0];
     if(call?.matrix && matches(call,block) && block.raw.startsWith("array(")){
-      if(dest && call.args.split(",").includes(dest[1]))return;
-      return {records:[{block,args:call.args,api:call.api}],write:dest?.[1]};
+      if(dest)writes.add(dest[1]);
+      if(!sameInputs(call.args) || prep.proba)return;
+      return {records:[{block,args:call.args,api:call.api,model}],prepared,write:dest?.[1],writes:[...writes]};
     }
-    if(lines.length!==1 || !score.test(lines[0]))return;
+    const stat=score.exec(lines[0]);
+    if(prepared || lines.length!==1 || !stat || !acceptScore(stat[1]+","+stat[2]))return;
+    return {records,scoreArgs,writes:[]};
   }
-  let write;
-  const models=new Set();
   for(const line of lines){
     if(metricImport(line))continue;
-    const fit=/^(\w+)\.fit\(\s*(\w+)\s*,\s*(\w+)\s*\)$/.exec(line);
-    if(fit && !pending && !records.length && !logs && models.has(fit[1]) &&
-        variable(fit[2]) && variable(fit[3]))continue;
     const assign=binding.exec(line);
-    if(assign && !pending){
+    if(assign){
       const [,dest,rhs]=assign,call=tableCall(rhs);
-      if(call && !call.args.split(",").includes(dest) && variable(dest)){
-        write=dest;pending={dest,call};continue;
+      if(!variable(dest) || writes.has(dest) || operands?.split(",").includes(dest) || accuracy || (label && !call))return;
+      writes.add(dest);
+      if(call){
+        if(!sameInputs(call.args) || records.length+pending.size>=2)return;
+        write=dest;
+        pending.set(dest,call);
+        continue;
       }
-      // A prediction prepared before BOTH tables can start a new chain,
-      // but can never continue the preceding one.
-      if(!records.length && !logs && variable(dest) && estimator(rhs)){
-        models.add(dest);prepared=true;continue;
+      const stat=score.exec(rhs);
+      if(stat && rhs.startsWith("accuracy_score(") && !pending.size && sameInputs(stat[1]+","+stat[2])){
+        accuracy=dest;
+        scoreArgs=operands;
+        continue;
       }
-      const predict=/^(\w+)\.predict\(\s*(\w+)\s*\)$/.exec(rhs);
-      if(!records.length && !logs && variable(dest) &&
-          ((predict && variable(predict[1]) && variable(predict[2])) ||
-           (rhs.endsWith(".best_estimator_") && variable(rhs.slice(0,-16))))){
-        prepared=true;continue;
-      }
-      return;
-    }
-    const print=display.exec(line);
-    if(!print){
-      const stat=score.exec(line);
-      if(!expression || lines.length!==1 || !stat || !acceptScore(stat[1]+","+stat[2]))return;
+      const n=entry(rhs);
+      if(n===undefined || pending.size || counts.size>=4)return;
+      counts.set(dest,n);
       continue;
     }
+    const print=display.exec(line);
+    if(!print)return;
     let body=print[1],prefix="";
     const text=literal(body);
     if(text!==undefined || !body){
@@ -218,28 +270,58 @@ export function describe(source,trace,expression=false,saved) {
       if(prefix===undefined)return;
       body=first[3];
     }
+    if(accuracy){
+      if(body===accuracy){
+        if((prefix && !/^accuracy(?: score)?\s*:?$/i.test(prefix)) || !acceptScore(scoreArgs,prefix))return;
+      }else{
+        if(first || !formattedAccuracy(body,accuracy,trace[index++]))return;
+        logs++;
+      }
+      accuracy=undefined;
+      continue;
+    }
+    const rounded=/^round\(\s*(accuracy_score|roc_auc_score)\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*,\s*([1-6])\s*\)$/.exec(body);
+    if(rounded){
+      const [,metric,truth,value,digits]=rounded,roc=metric==="roc_auc_score";
+      if(roc){
+        if(auc || value!==prep.proba || !/^roc[-_ ]auc\s*:?$/i.test(prefix))return;
+        auc=true;
+      }else if(!/^(?:accuracy(?: score)?|정확도)\s*:?$/i.test(prefix))return;
+      if(!acceptScore(truth+","+(roc ? prep.predicted : value),prefix,Number(digits)))return;
+      continue;
+    }
+    const n=counts.get(body) ?? entry(body);
+    if(n!==undefined){
+      if(!/^[\p{L}][\p{L} _-]{0,62}:$/u.test(prefix) || trace[index++]!==prefix+" "+n)return;
+      counts.delete(body);
+      continue;
+    }
+    if(pending.size===2 && (prefix==="Predicted class:" || prefix==="Actual class:")){
+      const [a,b]=operands.split(","),list=prefix==="Actual class:";
+      if(vectors!==Number(list) || body!==(list?a+".tolist()":b) || !vector(trace[index++],prefix,list))return;
+      vectors++;
+      continue;
+    }
     const stat=score.exec(body);
-    if(stat || /^(?:score|accuracy|recall|precision|f1)$/i.test(body)){
+    if(stat || (!writes.has(body) && /^(?:score|accuracy|recall|precision|f1)$/i.test(body))){
       if(prefix && !/^(?:accuracy(?:[ _]score)?|score|precision|recall|f1)\s*:?$/i.test(prefix))return;
       if(!acceptScore(stat ? stat[1]+","+stat[2] : null,prefix))return;
       continue;
     }
-    const call=pending && body===pending.dest ? pending.call : tableCall(body);
-    if(!call || (pending && body!==pending.dest) || !printed(prefix))return;
+    const call=pending.size ? pending.get(body) : tableCall(body);
+    if(!call || !sameInputs(call.args) || !printed(prefix) ||
+       (label && (label==="confusion matrix")!==call.matrix))return;
     const block=trace[index++];
-    if(!matches(call,block) || (block.matrix && block.raw.startsWith("array(")))return;
-    pending=null;
-    records.push({block,args:call.args,api:call.api});
+    if(!matches(call,block) || (block.matrix && block.raw.startsWith("array(")) ||
+       records.some(r=>!!r.block.matrix===call.matrix))return;
+    if(call.matrix && pending.has(body))matrix={dest:body,block};
+    pending.delete(body);
+    label=undefined;
+    records.push({block,args:call.args,api:call.api,model});
   }
-  if(pending || index!==trace.length || records.length>2 ||
-     records.some(r=>scoreArgs && scoreArgs!==r.args))return;
-  if(!records.length && (prepared || logs!==1))return;
-  return {records,prepared,scoreArgs,write};
-}
-
-export function metricImportsOnly(text){
-  const lines=statements(text);
-  return !!lines?.length && lines.every(metricImport);
+  if(pending.size || counts.size || label || accuracy || vectors===1 || (!!prep.proba!==auc) ||
+     index!==trace.length || records.length>2 || (!records.length && (prepared || logs!==1)))return;
+  return {records,prepared,scoreArgs,write,writes:[...writes]};
 }
 
 // Only cross an ordinary metric heading. Free prose may announce another
@@ -248,3 +330,5 @@ export function isMetricHeading(text){
   return typeof text==="string" && text.length<=256 &&
     /^(?:#{1,6}\s*)?(?:\d{1,3}[.)]\s+)?(?:classification (?:metrics|report)|confusion matrix|metrics|evaluation|results|model evaluation|classification results|calculating accuracy metrics)?[ :]*$/i.test(text.trim());
 }
+
+export {statements, variable, tableCall, score, metricImport, binding, matches};

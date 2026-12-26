@@ -1,6 +1,6 @@
 [project]
 name = "deerflow-extension-notebook-preview"
-version = "0.9.0.dev0"
+version = "0.10.0.dev0"
 description = "Preview saved Jupyter cells and outputs in the DeerFlow artifact panel"
 readme = "README.md"
 requires-python = ">=3.12"

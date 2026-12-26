@@ -32,6 +32,7 @@ class InstalledTests(unittest.TestCase):
         self.assertIn("static/dist/workspace.mjs", spec["files"])
         self.assertIn("static/dist/single.mjs", spec["files"])
         self.assertIn("static/dist/links.mjs", spec["files"])
+        self.assertIn("static/dist/trace.mjs", spec["files"])
         self.assertIn("static/dist/single-view.mjs", spec["files"])
         self.assertIn("static/dist/replay.mjs", spec["files"])
         self.assertIn("static/dist/findings.mjs", spec["files"])
