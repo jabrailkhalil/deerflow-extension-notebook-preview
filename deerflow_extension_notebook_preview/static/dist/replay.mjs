@@ -192,12 +192,32 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     if ((figures.length || native.length) && ["same","different"].includes(state)) headline.classList.add("with-plots");
     let heading = title[state];
     if (state === "same" && focus) heading = t("Matching outputs, different plot records", "输出一致，但图表记录不同");
-    if (ties) heading = t("Category ties changed", "类别并列情况有变化");
+    if (ties) heading = t("Category tie changed", "类别并列情况有变化");
     if (flips) heading = t("Category leader changed", "类别领先者变更");
+    if (flips + ties > 1) heading = t("Category leaders changed", "多个类别的领先者有变化");
     add(headline, "h2", heading);
     if (flips || ties) {
-      add(headline,"strong",t("Lead changes · " + flips + "     Tie changes · " + ties,
-        "领先者变更 " + flips + " 项 · 并列变更 " + ties + " 项")).dataset.leaderSummary = "";
+      const line = add(headline,"div");
+      line.dataset.leaderSummary = "";
+      if (flips + ties === 1) {
+        const row = rows.find(r => r.chart?.leaders?.changed);
+        const {traces, leaders} = row.chart;
+        const {index, before, after} = leaders.rows.find(item => item.kind !== "stable");
+        add(line,"bdi",traces[0].keys[index]);
+        for (const [prefix, top] of [["·", before], ["→", after]]) {
+          add(line,"span",prefix);
+          const names = add(line,"strong");
+          for (const i of top.at) {
+            if (names.childElementCount) names.append(" + ");
+            add(names,"bdi",traces[i].name);
+          }
+        }
+        if (row.chart.raster === false && row.from && row.from === row.to && !row.images)
+          add(line,"em",t("Saved PNG unchanged","保存的 PNG 未变")).dataset.samePng = "";
+      } else {
+        line.textContent = t("Lead changes " + flips + " · Tie changes " + ties,
+          "领先者变更 " + flips + " 项 · 并列变更 " + ties + " 项");
+      }
     }
     if (comparable) {
       add(headline, "p", t(

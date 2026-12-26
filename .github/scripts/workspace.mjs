@@ -131,6 +131,12 @@ try {
     const chart = cell.locator("[data-source=plotly]");
     const leaders = cell.locator("[data-leaders]");
     assert.equal(await panel.locator("[data-leader-summary]").count(), leader === "stable" ? 0 : 1);
+    if (leader !== "stable") {
+      const summary = panel.locator("[data-leader-summary]");
+      assert.deepEqual(await summary.locator("bdi").allTextContents(), value === 13
+        ? ["orangutans", "LA Zoo", "SF Zoo"] : ["orangutans", "LA Zoo", "SF Zoo", "LA Zoo"]);
+      assert.equal(await summary.locator("[data-same-png]").innerText(), "Saved PNG unchanged");
+    }
     assert.equal(await chart.getAttribute("data-native"), peak);
     assert.equal(await leaders.getAttribute("data-leaders"), leader);
     assert.equal(await leaders.locator("[data-leader-count]").textContent(), leader === "stable" ? "0 / 3" : "1 / 3");
@@ -145,7 +151,9 @@ try {
       for (const [name, size] of [["comparison", desktop], ["mobile", { width: 390, height: 1100 }]]) {
         await page.setViewportSize(size);
         await panel.evaluate(el => { el.scrollTop = 0; });
-        if (name === "mobile") await leaders.evaluate(el => el.scrollIntoView({ block:"center", behavior:"instant" }));
+        if (name === "mobile") await panel.evaluate(el => {
+          el.scrollTop = el.querySelector(".compare-head").offsetTop - el.querySelector(".compare-bar").offsetHeight - 8;
+        });
         assert(await row.evaluate(el => {
           const box = el.getBoundingClientRect();
           const panel = el.closest(".comparison").getBoundingClientRect();
@@ -162,6 +170,20 @@ try {
     console.log("LA Zoo", value, "series", peak, "category", leader, "leader(s)", winner);
     await reset();
   }
+
+  const differentImage = JSON.parse(fresh);
+  data(differentImage)["application/vnd.plotly.v1+json"].data[1].y[1] = 13;
+  const both = await open("changed-raster.ipynb", Buffer.from(JSON.stringify(differentImage)));
+  assert.equal(await both.locator("[data-leaders=changed]").count(), 1);
+  assert.equal(await both.locator("[data-same-png]").count(), 0);
+  await reset();
+  const stacked = JSON.parse(old);
+  data(stacked)["application/vnd.plotly.v1+json"].layout.barmode = "stack";
+  const changedLayout = await open("stack.ipynb", Buffer.from(JSON.stringify(stacked)));
+  assert.equal(await changedLayout.locator("[data-native=review]").count(), 1);
+  assert.equal(await changedLayout.locator("[data-leaders], [data-leader-summary]").count(), 0);
+  await reset();
+  console.log("Changed raster and changed bar layout controls passed.");
 
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {

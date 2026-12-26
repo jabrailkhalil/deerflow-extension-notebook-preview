@@ -139,6 +139,11 @@ export const theme = `
 .nb p.compare-foot { margin-top:1em; }
 .nb .compare-head.with-plots { background:var(--soft); padding:10px 14px; margin:12px 0; }
 .nb .compare-head.with-plots h2 { color:var(--ink); font-size:16px; }
+.nb [data-leader-summary] { display:flex; flex-wrap:wrap; align-items:center;
+  gap:4px 8px; margin:4px 0 7px; color:var(--ink); overflow-wrap:anywhere; }
+.nb [data-leader-summary] span { color:var(--muted); }
+.nb [data-same-png] { font:600 12px/1.5 system-ui,sans-serif; padding:2px 9px;
+  color:var(--amber); background:var(--sand); border-radius:12px; }
 .nb .finding { --tone:var(--amber); padding:12px 15px; border-top:1px solid var(--line);
   overflow-wrap:anywhere; background:color-mix(in srgb,var(--tone) 5%,var(--bg)); }
 .nb .finding[data-impact=changed] { --tone:var(--red); }

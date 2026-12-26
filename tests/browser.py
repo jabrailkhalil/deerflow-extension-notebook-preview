@@ -252,6 +252,56 @@ def check_replay(page):
     page.set_viewport_size(original)
 
 
+def workspace_lifecycle(page):
+    """Drop files, interrupt a read, and make sure no previous result comes back."""
+    for locale in ("en-US", "zh-CN"):
+        page.evaluate("""async locale => {
+          const ext = (await import('/index.mjs')).default;
+          const [surface] = ext.surfaces;
+          if (surface.slot !== 'page' || surface.id !== 'replay') throw Error('missing Replay page');
+          const host = document.querySelector('main').shadowRoot;
+          const root = document.createElement('div');
+          host.append(root);
+          const controller = new AbortController();
+          const active = surface.mount(root, {locale, signal:controller.signal});
+          const pick = side => root.querySelector('[data-action='+side+']');
+          const fail = name => { throw Error(name); };
+          const drop = side => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File(['{}'], '<b>local</b>.ipynb'));
+            pick(side).dispatchEvent(new DragEvent('drop', {dataTransfer:transfer, cancelable:true}));
+            if (pick(side).querySelector('bdi').textContent !== '<b>local</b>.ipynb' ||
+                pick(side).querySelector('bdi b')) fail('filename interpreted as markup');
+          };
+          if (locale==='zh-CN' && !pick('compare').innerText.includes('对比')) fail('locale');
+          const read = File.prototype.arrayBuffer;
+          let finish;
+          try {
+            File.prototype.arrayBuffer = () => new Promise(resolve => {
+              finish = () => resolve(new TextEncoder().encode('{"nbformat":4,"cells":[]}').buffer);
+            });
+            for (const stop of ['reset', 'dispose']) {
+              finish = undefined;
+              drop('first');
+              drop('second');
+              pick('compare').click();
+              if (!finish) fail('no file read');
+              if (stop === 'reset') pick('reset').click();
+              else { controller.abort(); active.dispose(); active.dispose(); }
+              finish();
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              if (root.querySelector('.nb, [role=alert]:not([hidden])')) fail('late update');
+              if (stop === 'reset' && !pick('compare').disabled) fail('retained files');
+            }
+            if (root.childElementCount) fail('surface leaked');
+          } finally {
+            File.prototype.arrayBuffer = read;
+            active.dispose();
+            root.remove();
+          }
+        }""", locale)
+
+
 def exercise(engine, origin, image, screen):
     browser = engine.launch()
     page = browser.new_page(viewport={"width": 790, "height": 780})
@@ -349,6 +399,7 @@ def exercise(engine, origin, image, screen):
     page.evaluate("()=>render('x'.repeat(8388609))")
     page.wait_for_function("failed===2")
     page.evaluate("()=>{ctrl.dispose(); ctrl.dispose()}")
+    workspace_lifecycle(page)
     assert not errors, errors
     browser.close()
     print(
