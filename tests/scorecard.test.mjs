@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {scorecard} from "../deerflow_extension_notebook_preview/static/dist/scorecard.mjs";
+import {scorecard,checkFollowingScores} from "../deerflow_extension_notebook_preview/static/dist/scorecard.mjs";
 
 const source=`m = sklearn.metrics.confusion_matrix(y, pred)
 print("Confusion Matrix for 2031 Season: ")
@@ -63,4 +63,55 @@ test("each score needs the exact value, class, inputs, title and printed variabl
     assert.equal(scorecard(bad,trace),undefined);
   }
   assert.equal(scorecard(source,[...trace,"extra"]),undefined);
+});
+
+test("positive-class scores below a matrix match the call, optional caption and exact decimal",()=>{
+  const src="print(confusion_matrix(y, pred)) # no, yes\nprint(recall_score(y, pred, pos_label=1))";
+  const out=[trace[1],"0.6666666666666666"];
+  const [row]=scorecard(src,out).records;
+  assert.deepEqual([row.args,row.labels,row.metricValues],["y,pred",["0","1"],1]);
+  const more=src+'\nprint("Precision:", precision_score(y,pred,pos_label=1))';
+  assert.equal(scorecard(more,[...out,"Precision: 0.8"]).records[0].metricValues,2);
+  assert.equal(scorecard(more.replace("Precision:","Recall:"),[...out,"Recall: 0.8"]),undefined);
+  for(const bad of [src.replace("pos_label=1","pos_label=0"),src.replace("recall_score(y","recall_score(z"),
+    src.replace("recall_score(y, pred","recall_score(pred, y"),src+"\nchange()",src.replace("print(","show(")])
+    assert.equal(scorecard(bad,out),undefined);
+  for(const bad of ["0.67","0.6666666666666667","Recall: 0.6666666666666666"])
+    assert.equal(scorecard(src,[out[0],bad]),undefined);
+});
+
+const pending=`from sklearn.metrics import confusion_matrix, classification_report
+from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score
+pred = clf.predict(test)
+a = accuracy_score(y,pred)
+p = precision_score(y,pred)
+r = recall_score(y,pred)
+f = f1_score(y,pred)
+print("Classification Report:")
+print(classification_report(y,pred))`;
+const cell=(source,text)=>({cell_type:"code",source,outputs:[{output_type:"stream",name:"stdout",text}]});
+const middle=cell('print("Confusion Matrix:")\nprint(confusion_matrix(y,pred))',"Confusion Matrix:\n"+trace[1].raw+"\n");
+const prints=`print(f"Accuracy: {a:.4f}")
+print(f"Precision: {p:.4f}")
+print(f"Recall: {r:.4f}")
+print(f"F1 Score: {f:.4f}")`;
+const stdout="Accuracy: 0.8125\nPrecision: 0.8000\nRecall: 0.6667\nF1 Score: 0.7273\n";
+
+test("four delayed scores stay bound to the forecast and require a read-only matrix cell",()=>{
+  const output=["Classification Report:",block];
+  const plan=scorecard(pending,output);
+  assert.equal(plan.prepared,true);
+  assert.deepEqual(plan.writes,["pred","a","p","r","f"]);
+  const check=(next,m=middle)=>checkFollowingScores(plan.records[0].pendingScores,trace[1],next,m);
+  assert.ok(check(cell(prints,stdout)));
+  for(const bad of [pending.replace("clf.predict(test)","clf.predict(y)"),pending.replace("p =","a ="),
+    pending.replace("precision_score(y","precision_score(old"),pending.replace("f =","pred ="),
+    pending.replace("Classification Report:","Test Report:"),pending.replace("f1_score, ","")])
+    assert.equal(scorecard(bad,output),undefined);
+  assert.equal(check(cell(prints,stdout),{...middle,source:"p = 0.8\n"+middle.source}),false);
+  for(const bad of [prints.replace("{p:","{r:"),prints.replace(":.4f",":.3f"),prints+"\ntrain()"])
+    assert.equal(check(cell(bad,stdout)),false);
+  for(const v of ["0.8125","0.8000","0.6667","0.7273"])
+    assert.equal(check(cell(prints,stdout.replace(v,"0.5000"))),false);
+  assert.equal(check(cell(prints,stdout+"extra\n")),false);
 });

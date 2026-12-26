@@ -31,6 +31,7 @@ with zipfile.ZipFile(wheel) as archive:
     assert "deerflow_extension_notebook_preview/static/dist/metric-path.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/example-notes.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/interval.mjs" in names
+    assert "deerflow_extension_notebook_preview/static/dist/operands.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/precomputed.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/scorecard.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/vector-path.mjs" in names

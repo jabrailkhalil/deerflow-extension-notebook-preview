@@ -10,6 +10,7 @@
     "static/dist/metric-path.mjs",
     "static/dist/example-notes.mjs",
     "static/dist/interval.mjs",
+    "static/dist/operands.mjs",
     "static/dist/precomputed.mjs",
     "static/dist/scorecard.mjs",
     "static/dist/vector-path.mjs",

@@ -25,6 +25,7 @@ class Assets(BaseHTTPRequestHandler):
             "/classification.mjs", "/single.mjs", "/single-view.mjs", "/links.mjs",
             "/trace.mjs", "/metric-path.mjs", "/heatmap.mjs", "/walkthrough.mjs",
             "/example-notes.mjs", "/interval.mjs", "/precomputed.mjs",
+            "/operands.mjs",
             "/scorecard.mjs", "/vector-path.mjs",
         ]:
             data = (DIST / self.path[1:]).read_bytes()

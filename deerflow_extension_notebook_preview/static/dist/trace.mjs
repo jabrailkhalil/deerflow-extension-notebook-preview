@@ -96,6 +96,9 @@ export function displays(source,trace,expression,history,index,run){
   }
   const plan=describe(source,trace,expression);
   if(!plan)return;
+  if(plan.reads?.some(key=>history.some(step=>step.writes.includes(key))))return;
+  if(plan.writes.includes("metrics") && !plan.prepared &&
+     history.some(step=>step.row?.api==="metrics." && !step.row.proven))return;
   for(const record of plan.records){
     if(record.args.split(",").some(key=>lookup(key,history) && !plan.writes.includes(key)))return;
   }
@@ -136,6 +139,16 @@ function glossary(text){
 // paragraph. No Markdown headings, links, code, new experiments or splits.
 export function caption(text,last){
   if(isMetricHeading(text))return true;
+  if(text && last?.row && text.length<=300){
+    // A report first, then a short description of the documented matrix
+    // function. Never resolve a reference or render the Markdown.
+    if(last.row.block.rows && /^混同行列[（(]Confusion Matrix[）)]/.test(text.trim())){
+      const tail=text.trim().slice("混同行列（Confusion Matrix）".length);
+      // A bounded glossary, not arbitrary prose around a familiar URL.
+      const doc=/\[confusion_matrix\]\(\(?https?:\/\/scikit-learn\.org\/stable\/modules\/generated\/sklearn\.metrics\.confusion_matrix\.html\)/;
+      if(doc.test(tail) && !tail.replace(doc,"").replace(/(?:scikit-learn|matplotlib|推定|結果|理解|便利|計算|可視化|[ぁ-ん、。， ])/gu,""))return true;
+    }
+  }
   if(!text || !last?.row?.block.matrix || text.length>1536)return false;
   if(glossary(text))return true;
   if(text.length>384)return false;
@@ -245,6 +258,20 @@ export function beforePlot(source,item,join){
   const png=join(data["image/png"],1048576);
   if(!png || !/^iVBORw0KGgo[A-Za-z0-9+/\r\n]+={0,2}$/.test(png.trimEnd()))return;
   if(source.includes('ConfusionMatrixDisplay('))return labeledPlot(source);
+  if(source.includes("sns.heatmap(")){
+    // Only skip a terminal, integer-annotated plot of the variable just
+    // printed. The independently parsed matrix remains the sole input.
+    const all=statements(source);
+    if(!all || all.length<9)return;
+    const plot=all.splice(-7);
+    if(plot[0]!=="import seaborn as sns" || plot[1]!=="import matplotlib.pyplot as plt" ||
+       !/^plt\.figure\(figsize=\(\d{1,2}, *\d{1,2}\)\)$/.test(plot[2]))return;
+    const heat=/^sns\.heatmap\((\w+), *annot=True, *fmt=['"]d['"], *cmap=['"][a-zA-Z]{1,24}['"]\)$/.exec(plot[3]);
+    if(!heat || !variable(heat[1]) || ["plt","sns"].includes(heat[1]) ||
+       !/^plt\.xlabel\(['"]Predicted['"]\)$/.test(plot[4]) ||
+       !/^plt\.ylabel\(['"]True['"]\)$/.test(plot[5]) || plot[6]!=="plt.show()")return;
+    return {prefix:all.join("\n"),variable:heat[1]};
+  }
   const lines=source.replaceAll("\r\n","\n").split("\n").filter(x=>x.trim()).map(x=>x.trimEnd());
   const start=lines.findIndex(x=>/^plt\.(?:figure|imshow)\(/.test(x));
   if(start<2 || lines.at(-1)!=="plt.show()")return;

@@ -125,9 +125,45 @@ function estimator(rhs){
   return estimators.get(m[1]);
 }
 
+const prediction=/^(\w+)\s*=\s*(\w+)\.predict\(\s*(\w+)\s*\)$/;
+
+// Two narrow prefixes for one printed table. Leave the prediction, table
+// call and display in place for the ordinary argument and output checks.
+// In particular, a module import is not an inert statement elsewhere.
+function tablePrefix(lines){
+  if(lines.length!==2 && lines.length!==3)return;
+  const printed=display.exec(lines.at(-1))?.[1];
+  if(!printed)return;
+  const index=lines.indexOf("from sklearn import metrics");
+  if(index>=0){
+    const call=tableCall(printed);
+    if(call?.api!=="metrics." || call.nameSource)return;
+    const [truth,pred]=call.args.split(",");
+    let reads=[truth,pred];
+    if(lines.length===3){
+      const step=prediction.exec(lines[1-index]);
+      if(!step || step[1]!==pred || step.slice(2).includes(truth))return;
+      reads=[truth,step[2],step[3]];
+    }
+    lines.splice(index,1);
+    return {name:"metrics",reads};
+  }
+  // A fresh truth name may feed an immediately assigned and printed
+  // report. Both endpoints must still use that name, never its source.
+  if(lines.length!==3)return;
+  const alias=binding.exec(lines[0]),result=binding.exec(lines[1]);
+  if(!alias || !result || printed!==result[1])return;
+  const call=tableCall(result[2]);
+  if(!call || call.matrix || call.api || call.nameSource)return;
+  const [truth,pred]=call.args.split(",");
+  const names=[truth,alias[2],pred,result[1]];
+  if(truth!==alias[1] || !names.every(variable) || new Set(names).size!==names.length)return;
+  lines.shift();
+  return {name:truth,reads:[alias[2],pred],alias:true};
+}
+
 // Only the first prediction can feed the table. A second prediction must
 // use the same model on a distinct input and write a separate name.
-const prediction=/^(\w+)\s*=\s*(\w+)\.predict\(\s*(\w+)\s*\)$/;
 function preparation(lines,writes){
   let owner,proba;
   const init=binding.exec(lines[0]);
@@ -224,6 +260,7 @@ function formattedScore(body,{dest,kind,average},line){
 export function describe(source,trace,expression=false) {
   const lines=statements(source);
   if(!lines?.length || trace.length>64)return;
+  const setup=!expression && trace.length===1 && tablePrefix(lines);
   let importedAccuracy=false;
   while(lines.length && metricImport(lines[0])){
     if(/\baccuracy_score\b/.test(lines.shift()))importedAccuracy=true;
@@ -440,7 +477,10 @@ export function describe(source,trace,expression=false) {
   if(pending.size || counts.size || label || scores.length || names || vectors===1 || (!!prep.proba!==auc) ||
      index!==trace.length || records.length>2 || (!records.length && (prepared || logs!==1)))return;
   if(model)for(const record of records)record.model=model;
-  return {records,prepared,scoreArgs,model,write,writes:[...writes]};
+  if(setup)writes.add(setup.name);
+  const plan={records,prepared:prepared || !!setup?.alias,scoreArgs,model,write,writes:[...writes]};
+  if(setup)plan.reads=setup.reads;
+  return plan;
 }
 
 // Only cross an ordinary metric heading. Free prose may announce another
@@ -448,6 +488,7 @@ export function describe(source,trace,expression=false) {
 export function isMetricHeading(text){
   if(typeof text!=="string" || text.length>256)return false;
   return /^(?:or (?:a |the )?)?(?:confusion matrix|classification report)[: ]*$/i.test(text.trim()) ||
+    /^#{1,6} +print and plot (?:the )?confusion matrix[.:]?$/i.test(text.trim()) ||
     /^(?:#{1,6} +)?step [1-9]\d{0,2}: generate (?:confusion matrix|classification report):?$/i.test(text.trim()) ||
     /^(?:#{1,6}\s*)?(?:\d{1,3}[.)]\s+)?(?:classification (?:metrics|report)|confusion matrix|metrics|evaluation|results|model evaluation|classification results|calculating accuracy metrics)?[ :]*$/i.test(text.trim());
 }

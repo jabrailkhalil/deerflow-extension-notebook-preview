@@ -36,6 +36,7 @@ class InstalledTests(unittest.TestCase):
         self.assertIn("static/dist/metric-path.mjs", spec["files"])
         self.assertIn("static/dist/example-notes.mjs", spec["files"])
         self.assertIn("static/dist/interval.mjs", spec["files"])
+        self.assertIn("static/dist/operands.mjs", spec["files"])
         self.assertIn("static/dist/precomputed.mjs", spec["files"])
         self.assertIn("static/dist/scorecard.mjs", spec["files"])
         self.assertIn("static/dist/vector-path.mjs", spec["files"])

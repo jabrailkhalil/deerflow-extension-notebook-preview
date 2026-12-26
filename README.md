@@ -61,6 +61,14 @@ score summary must agree with the counts. ROC AUC uses scores unavailable
 from the table and remains unverified. For paired season summaries Replay
 flags a single conflicting metric heading and shows both years.
 
+A simple prediction followed by a metrics import, or a single alias of the
+truth vector, may start a new trace. A saved report can precede a matrix
+and a score summary when all four displayed scores agree with that matrix.
+The viewer calls out different prediction arguments, a newly saved vector
+followed by tables using a different one, and a direct prediction passed
+as ground truth. These are reading cues. Only the author knows which model
+and split were intended.
+
 A new prediction, an unexplained output, an unsupported statement or a
 competing link stops automatic pairing. The UI shows the calls and their
 saved run numbers. This is static evidence. Edited outputs and changes in

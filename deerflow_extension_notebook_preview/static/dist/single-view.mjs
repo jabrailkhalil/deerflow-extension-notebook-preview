@@ -55,6 +55,8 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     add(names, "span", t(" first and ", " 作为第一项，"));
     add(names, "code", predicted);
     add(names, "span", t(" second.", " 作为第二项。"));
+    if (link.firstPrediction) add(note,"div",t("Check the input order. "+actual+" comes from predict() in cell "+link.firstPrediction+
+      " and is passed as ground truth.", "请核对参数顺序。"+actual+" 来自单元格 "+link.firstPrediction+" 的 predict()，却作为真实标签传入。")).dataset.captionWarning="";
     if (link.series) add(note,"div",t("Season "+link.series,"赛季 "+link.series));
     if (link.captionConflict) {
       const flag=add(note,"div",t(link.captionMetric+" says "+link.captionYear+
@@ -234,6 +236,19 @@ export function mountSingle(view, file, {add, button, t, onError}) {
       add(panel, "small", t("Only saved numbers are compared. Matching values cannot establish that the predictions came from the same run.",
         "仅核对已保存的数值。数值相符无法证明预测来自同一次运行。"));
     }
+    for (const note of result.operandNotes??[]) {
+      const section=add(panel,"section");
+      section.dataset.operandWarning=note.kind;
+      add(section,"strong",cell(note.cell)+" · "+t("Check the predictions", "请核对预测值"));
+      add(section,"div",note.kind==="different" ?
+        t("The matrix uses "+note.matrixArg+". The report uses "+note.reportArg+".",
+          "矩阵使用 "+note.matrixArg+"，报告使用 "+note.reportArg+"。") :
+        t(cell(note.prior)+" saved "+note.saved+". Both tables here use "+note.used+".",
+          cell(note.prior)+" 保存了 "+note.saved+"。此处两张表均使用 "+note.used+"。"));
+      const details=add(section,"details");
+      add(details,"summary",t("View saved code", "查看已保存的代码"));
+      for(const i of [note.prior,note.cell].filter(Boolean))add(details,"pre",sources[i-1]);
+    }
     for (const item of checked) pair(panel, item, sources);
     if (!checked.length) reportRanges(result.reports);
     if (suggested.length) add(panel,"p",t("Other tables need your review before comparison.", "其他表格需要你确认后再核对。"));
@@ -301,6 +316,8 @@ const styles = `
 [data-single-review] pre { background:var(--nr-soft); padding:10px; overflow:auto; max-height:12rem;
   font:12px/1.5 ui-monospace,monospace; white-space:pre; margin:6px 0; border-radius:6px }
 [data-auto-link] { border-top:1px solid var(--nr-edge); padding-top:10px; margin-top:12px; font-size:13px }
+[data-operand-warning] { border-left:3px solid #d99020; background:rgba(207,135,0,.1); padding:12px; margin:10px 0; overflow-wrap:anywhere }
+[data-operand-warning] pre { white-space:pre-wrap }
 [data-caption-warning] { padding:8px 10px; margin:6px 0; border-left:3px solid #d99020; background:rgba(207,135,0,.1); font-weight:600 }
 [data-auto-link] header { font-weight:600; margin-bottom:4px }
 [data-auto-link] code { color:var(--nr-tone); background:var(--nr-tint); padding:1px 3px; border-radius:4px }

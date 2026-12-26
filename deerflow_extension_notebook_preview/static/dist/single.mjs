@@ -1,6 +1,7 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
 import {interval, shapedReport} from "./interval.mjs";
-import {scorecard} from "./scorecard.mjs";
+import {nearbyPrediction,inspectArguments} from "./operands.mjs";
+import {scorecard,checkFollowingScores} from "./scorecard.mjs";
 import {checkSummary} from "./precomputed.mjs";
 import {metricPath} from "./metric-path.mjs";
 import { readClassificationReport } from "./classification.mjs";
@@ -319,9 +320,16 @@ export function review(book) {
          !checkSummary(summaries[0].summary,m,a.from))return;
     }
     const run=[...steps.map(x=>x.order),b.order];
+    if(a.pendingScores || b.pendingScores){
+      if(!a.pendingScores || a.block!==r || m.cell!==r.cell+1 ||
+         !checkFollowingScores(a.pendingScores,m,book.cells[m.cell],book.cells[m.cell-1]))return;
+      run.push(book.cells[m.cell].execution_count);
+    }
+    const predictor=distance && !a.shaped && !a.prepared && !a.from &&
+      nearbyPrediction(book.cells,start,operands[0],operands[1],join,frequencies);
     const stale=run.some(n=>n!=null && (!Number.isSafeInteger(n) || n<=0)) ? "invalid" :
       !distance ? null : run.some(n=>n==null) ? "missing" :
-      run.some(n=>frequencies.get(n)!==1) ? "reused" :
+      predictor?.reused || run.some(n=>frequencies.get(n)!==1) ? "reused" :
       run.some((n,i)=>n!==run[0]+i) ? "gap" : null;
     const [actual,predicted]=operands;
     const link={actual,predicted,via:distance===0?"same":distance===1?"adjacent":"bridge",
@@ -330,6 +338,13 @@ export function review(book) {
     if(a.from && b.from===a.from)link.producer=a.from;
     if(a.from || b.from)link.origins=[...new Set([a.from,b.from].filter(Boolean))];
     if(steps.length>1)link.steps=steps.filter(s=>s.index!==a.block.cell).map(s=>({cell:s.index,run:s.order}));
+    if(predictor?.firstPrediction)link.firstPrediction=predictor.firstPrediction;
+    if(a.pendingScores){
+      link.steps=[{cell:m.cell+1,run:run.at(-1)}];
+      link.metricValues=4;
+    }else if(a.metricValues || b.metricValues){
+      link.metricValues=a.metricValues || b.metricValues;
+    }
     if(lesson?.method)link.lesson=lesson.method;
     if(lesson?.info)Object.assign(link,lesson.info);
     if(a.series){
@@ -365,7 +380,7 @@ export function review(book) {
       if(plan)pair(...plan.records);
       continue;
     }
-    if(plan.prepared)recent=[];
+    if(plan.prepared){recent=[];if(plan.records[0])plan.records[0].prepared=true;}
     const row=plan.records[0];
     if(row){
 
@@ -392,6 +407,21 @@ export function review(book) {
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};
   const languages=[book.metadata?.language_info?.name,book.metadata?.kernelspec?.language].filter(x=>x!=null);
   const python=languages.length>0 && languages.every(lang=>typeof lang==="string" && /^python[23]?$/i.test(lang));
+  if(python){
+    for(const m of out.matrices){
+      const index=m.cell;
+      if(!out.reports.some(r=>r.cell===index) || out.reports.filter(r=>r.cell===index).length!==1 ||
+         out.matrices.filter(t=>t.cell===index).length!==1)continue;
+      const cell=book.cells[index-1],prev=book.cells[index-2],n=cell.execution_count;
+      if(!Number.isSafeInteger(n) || n<=0 || frequencies.get(n)!==1 || !Array.isArray(cell.outputs) ||
+         cell.outputs.length>32 || cell.outputs.some(t=>t?.output_type!=="stream" || t.name!=="stdout"))continue;
+      const prior=prev?.cell_type==="code" && prev.execution_count===n-1 && n>1 &&
+        frequencies.get(n-1)===1 && Array.isArray(prev.outputs) && !prev.outputs.length &&
+        join(prev.source,4096);
+      const note=inspectArguments(join(cell.source,8192),index,prior);
+      if(note)(out.operandNotes??=[]).push(note);
+    }
+  }
   for(const {m,r,stale,link} of candidates){
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
     const result=compare(m,r,link.orderedLabels);
