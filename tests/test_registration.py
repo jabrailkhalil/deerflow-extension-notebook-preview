@@ -29,6 +29,15 @@ class InstalledTests(unittest.TestCase):
         spec = json.loads((self.installed / "ui_manifest.json").read_bytes())
         self.assertEqual(spec["entry"], "static/dist/index.mjs")
         self.assertIn("static/dist/parse.mjs", spec["files"])
+        self.assertIn("static/dist/workspace.mjs", spec["files"])
+        self.assertIn("static/dist/single.mjs", spec["files"])
+        self.assertIn("static/dist/single-view.mjs", spec["files"])
+        self.assertIn("static/dist/replay.mjs", spec["files"])
+        self.assertIn("static/dist/findings.mjs", spec["files"])
+        self.assertIn("static/dist/chart.mjs", spec["files"])
+        self.assertIn("static/dist/signals.mjs", spec["files"])
+        self.assertIn("static/dist/classification.mjs", spec["files"])
+        self.assertIn("static/dist/audit.mjs", spec["files"])
         for f in spec["files"]:
             self.assertEqual((self.installed / f).read_bytes(), (root / f).read_bytes())
         self.assertEqual(

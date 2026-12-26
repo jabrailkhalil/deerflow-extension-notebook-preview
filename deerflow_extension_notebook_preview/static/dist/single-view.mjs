@@ -1,0 +1,199 @@
+// Read and inspect the file in a disposable module worker. The UI receives
+// bounded source excerpts and saved tables, never executable notebook content.
+import {maxBytes} from "./parse.mjs";
+import {review, compare} from "./single.mjs";
+
+if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
+  self.onmessage = ({data}) => {
+    try {
+      if (!(data instanceof ArrayBuffer) || data.byteLength > maxBytes) throw Error();
+      const book = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(data));
+      if (book?.nbformat !== 4 || !Array.isArray(book.cells) || book.cells.length > 200) throw Error();
+      const result = review(book);
+      const sources = book.cells.map(cell => {
+        if (cell?.cell_type !== "code") return "";
+        const text = Array.isArray(cell.source) ? cell.source.join("") : cell.source;
+        if (typeof text !== "string") return "";
+        return text.length > 1200 ? text.slice(0,1200)+"…" : text;
+      });
+      self.postMessage({result,sources});
+    } catch {
+      self.postMessage(null);
+    }
+  };
+}
+
+export function mountSingle(view, file, {add, button, t, onError}) {
+  const panel = add(view, "section");
+  panel.dataset.singleReview = "loading";
+  panel.tabIndex = -1;
+  add(panel, "style", styles);
+  add(panel, "bdi", file.name);
+  add(panel, "h2", t("Matrix and classification report", "混淆矩阵与分类报告"));
+  const status = add(panel, "p", t("Reading saved outputs…", "正在读取已保存的输出…"));
+  status.setAttribute("role","status");
+  const cell = n => t("Cell ", "单元格 ")+n;
+
+  function pair(parent, item) {
+    const card = add(parent, "article");
+    const {matrixCell, reportCell, correct, total, reportAccuracy, accuracyConflict,
+      supportConflict, recallConflict, metricsConflict, conflict} = item;
+    const partial = [accuracyConflict,recallConflict,metricsConflict].includes(null);
+    card.dataset.singlePair = conflict ? "conflict" : partial ? "partial" : "compatible";
+    add(card, "strong", conflict ? t("Conflicting values", "数值有冲突") :
+      partial ? t("Partial check", "仅核对了部分数值") : t("No conflict in checked values", "核对的数值未见冲突"));
+    const facts = add(card, "div");
+    for (const [label, value] of [
+      [t("Matrix", "矩阵")+" · "+cell(matrixCell), correct+" / "+total],
+      [t("Report accuracy", "报告准确率")+" · "+cell(reportCell), reportAccuracy ?? t("Not printed", "未打印")],
+    ]) {
+      const col = add(facts, "div");
+      add(col, "small", label);
+      add(col, "b", value);
+    }
+    if (accuracyConflict) add(card, "p", t("The diagonal total disagrees with the printed accuracy.",
+      "矩阵对角线之和与报告中的准确率不符。"));
+    if (supportConflict) add(card, "p", t("Class counts differ, even allowing for a different order.",
+      "即使调整类别顺序，各类样本数仍不一致。"));
+    else if (recallConflict) add(card, "p", t("No class order fits both the counts and the printed recall.",
+      "没有一种类别顺序能同时符合样本数和打印的召回率。"));
+    else if (metricsConflict) add(card, "p", t("No class order also fits the printed precision and F1 scores.",
+      "没有一种类别顺序还能同时符合打印的精确率和 F1 分数。"));
+    if (partial) add(card, "small", t("Unchecked fields", "未核对的字段")+" · "+[
+      accuracyConflict === null && t("Accuracy","准确率"),
+      recallConflict === null && t("Recall","召回率"),
+      metricsConflict === null && t("Precision and F1","精确率和 F1"),
+    ].filter(Boolean).join(" · "));
+  }
+
+  function picker({matrices, reports}, sources, expand) {
+    if (!matrices.length || !reports.length) return;
+    const manual = add(panel, "details");
+    manual.open = expand;
+    add(manual, "summary", t("Choose two tables manually", "手动选择两张表"));
+    add(manual, "p", t("Check the source and saved text before choosing tables from the same predictions.",
+      "检查代码与保存的文本，确认两张表来自同一组预测。"));
+    const fields = add(manual, "div");
+    fields.className = "nr-pickers";
+    const choices = [
+      ["matrix", t("Confusion matrix","混淆矩阵"), matrices],
+      ["report", t("Classification report","分类报告"), reports],
+    ].map(([kind, title, records]) => {
+      const col = add(fields,"div");
+      const label = add(col, "label", title);
+      const select = add(label, "select");
+      select.dataset.block = kind;
+      add(select, "option", t("Choose a table…", "选择表格…")).value = "";
+      for (const [i,r] of records.entries()) {
+        add(select,"option",cell(r.cell)+t(" · Output "," · 输出 ")+r.output+
+          t(" · Line "," · 行 ")+r.line+t(" · Classes "," · 类别数 ")+r.n).value = String(i);
+      }
+      const preview = add(col,"div");
+      const current = () => select.value === "" ? null : records[Number(select.value)];
+      select.onchange = () => {
+        answer.replaceChildren();
+        check.disabled = !choices.every(read => read());
+        preview.replaceChildren();
+        const item = current();
+        if (!item) return;
+        const source = sources[item.cell-1];
+        if (source) add(preview,"pre",source);
+        add(preview,"pre",item.raw);
+      };
+      return current;
+    });
+    const check = button(manual,"check-selected",t("Check selected tables","核对所选表格"), () => {
+      answer.replaceChildren();
+      const [m,r] = choices.map(read => read());
+      if (!m || !r) return;
+      const item = compare(m,r);
+      if (item) pair(answer,item);
+      else add(answer,"p",t("These tables could not be compared. Check their class counts and formats.",
+        "无法核对这两张表。请检查类别数和格式。"));
+    });
+    check.disabled = true;
+    const answer = add(manual, "div");
+    answer.dataset.manualResult = "";
+    answer.setAttribute("aria-live","polite");
+  }
+
+  function render({result, sources}) {
+    const {checked, suggested, missing, limited, hasOutput} = result;
+    status.textContent = checked.length ? t("Table pairs checked", "已核对的表格对数")+" · "+checked.length :
+      hasOutput ? t("No tables were paired automatically.", "未自动配对任何表格。") :
+        t("No saved outputs to check.", "没有可核对的已保存输出。");
+    if (limited) add(panel, "p", t("A limit was reached. Some content was not checked.", "已达到限制，部分内容未核对。"));
+    if (missing.length) add(panel, "p", t("Missing saved outputs in cells ", "以下单元格缺少已保存的输出 ")+missing.join(", "));
+    if (checked.length || (result.matrices.length && result.reports.length)) {
+      add(panel, "small", t("Only saved numbers are compared. Matching values cannot establish that the predictions came from the same run.",
+        "仅核对已保存的数值。数值相符无法证明预测来自同一次运行。"));
+    }
+    for (const item of checked) pair(panel, item);
+    if (suggested.length) add(panel,"p",t("Other tables need your review before comparison.", "其他表格需要你确认后再核对。"));
+    picker(result, sources, !checked.length);
+    panel.dataset.singleReview = "ready";
+    panel.focus({preventScroll:true});
+  }
+
+  let stopped = false, worker, timer;
+  function stopWorker() {
+    clearTimeout(timer);
+    worker?.terminate();
+    worker = undefined;
+  }
+  function dispose() {
+    stopped = true;
+    stopWorker();
+    panel.remove();
+  }
+  function fail() {
+    if (stopped) return;
+    dispose();
+    onError();
+  }
+  async function load() {
+    const bytes = await file.arrayBuffer();
+    if (stopped) return;
+    worker = new Worker(new URL("./single-view.mjs", import.meta.url), {type:"module"});
+    worker.onerror = worker.onmessageerror = fail;
+    timer = setTimeout(fail, 10000);
+    worker.onmessage = ({data}) => {
+      if (stopped) return;
+      stopWorker();
+      if (!data) return fail();
+      render(data);
+    };
+    worker.postMessage(bytes, [bytes]);
+  }
+  load().catch(fail);
+  return {dispose};
+}
+
+const styles = `
+[data-single-review] {
+  --nr-danger:light-dark(#a4283d,#ffacb9); height:100%; overflow:auto; box-sizing:border-box;
+  padding:clamp(16px,3cqw,30px); overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+}
+[data-single-review] h2 { font-size:clamp(20px,3cqw,25px); margin:4px 0 }
+[data-single-review] p { margin:6px 0 }
+[data-single-review] :is(small,bdi) { display:block; font-size:13px; color:var(--nr-muted) }
+[data-single-pair],[data-single-review] details {
+  margin-top:16px; border:1px solid var(--nr-edge); border-radius:12px; padding:14px;
+}
+[data-single-pair]>div,.nr-pickers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:10px 0 }
+[data-single-pair]>div>div { padding:10px; border-radius:8px; background:var(--nr-soft) }
+[data-single-pair] b { font-size:19px }
+[data-single-pair=conflict] :is(strong,p) { color:var(--nr-danger) }
+[data-single-review] summary { cursor:pointer; font-weight:600; color:var(--nr-tone) }
+[data-single-review] :is(select,button) {
+  color:inherit; font:inherit; cursor:pointer; border:1px solid var(--nr-edge); padding:8px; border-radius:8px;
+}
+[data-single-review] select { background:var(--nr-soft); display:block; width:100%; margin-top:4px; text-overflow:ellipsis }
+[data-single-review] button { background:#4a49cc; color:white; padding-inline:14px; font-weight:600 }
+[data-single-review] button:disabled { opacity:.55; cursor:default }
+[data-single-review] pre { background:var(--nr-soft); padding:10px; overflow:auto; max-height:12rem;
+  font:12px/1.5 ui-monospace,monospace; white-space:pre; margin:6px 0; border-radius:6px }
+@container (max-width: 520px) {
+  .nr-pickers { grid-template-columns:minmax(0,1fr) }
+}
+`;
