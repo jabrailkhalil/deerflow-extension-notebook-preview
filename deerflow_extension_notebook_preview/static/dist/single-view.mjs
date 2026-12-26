@@ -34,7 +34,35 @@ export function mountSingle(view, file, {add, button, t, onError}) {
   status.setAttribute("role","status");
   const cell = n => t("Cell ", "单元格 ")+n;
 
-  function pair(parent, item) {
+  function explainLink(card, {matrixCell, reportCell, link}, sources) {
+    const {actual, predicted, via, skipped, matrixRun, reportRun} = link;
+    const cells = [[matrixCell, matrixRun]];
+    if (reportCell !== matrixCell) cells.push([reportCell, reportRun]);
+    cells.sort(([a], [b]) => a - b);
+    const reason = via === "same" ? t("Same cell", "同一单元格") :
+      via === "adjacent" ? t("Adjacent cells", "相邻单元格") :
+        t(skipped === 1 ? "1 intervening cell" : skipped+" intervening cells", "中间隔了 "+skipped+" 个单元格");
+    const note = add(card, "section");
+    note.dataset.autoLink = via;
+    add(note, "header", t("Linked automatically", "自动配对")+" · "+reason);
+    const names = add(note, "div", t("Both calls use ", "两次调用的真实标签均为 "));
+    add(names, "code", actual);
+    add(names, "span", t(" for labels and ", "，预测值均为 "));
+    add(names, "code", predicted);
+    add(names, "span", t(" for predictions.", "。"));
+    add(note, "div", cells.map(([n, run]) => cell(n) +
+      (run == null ? "" : t(" (execution "+run+")", "（执行序号 "+run+"）"))).join(" → "));
+    const source = add(note, "details");
+    add(source, "summary", t("View saved code", "查看已保存的代码"));
+    const excerpts = add(source, "div");
+    for (const [n] of cells) {
+      const col = add(excerpts, "div");
+      add(col, "span", cell(n));
+      add(col, "pre", sources[n-1]);
+    }
+  }
+
+  function pair(parent, item, sources) {
     const card = add(parent, "article");
     const {matrixCell, reportCell, correct, total, reportAccuracy, accuracyConflict,
       supportConflict, recallConflict, metricsConflict, conflict} = item;
@@ -65,6 +93,7 @@ export function mountSingle(view, file, {add, button, t, onError}) {
       metricsConflict === null && t("Precision and F1","精确率和 F1"),
       metricsConflict !== null && item.undefinedPrecision && t("Precision for classes with no predictions","没有预测样本的类别的精确率"),
     ].filter(Boolean).join(" · "));
+    if (item.link) explainLink(card, item, sources);
   }
 
   function picker({matrices, reports, suggested}, sources, expand) {
@@ -157,7 +186,7 @@ export function mountSingle(view, file, {add, button, t, onError}) {
       add(panel, "small", t("Only saved numbers are compared. Matching values cannot establish that the predictions came from the same run.",
         "仅核对已保存的数值。数值相符无法证明预测来自同一次运行。"));
     }
-    for (const item of checked) pair(panel, item);
+    for (const item of checked) pair(panel, item, sources);
     if (!checked.length) reportRanges(result.reports);
     if (suggested.length) add(panel,"p",t("Other tables need your review before comparison.", "其他表格需要你确认后再核对。"));
     picker(result, sources, !checked.length);
@@ -223,6 +252,13 @@ const styles = `
 [data-single-review] button:disabled { opacity:.55; cursor:default }
 [data-single-review] pre { background:var(--nr-soft); padding:10px; overflow:auto; max-height:12rem;
   font:12px/1.5 ui-monospace,monospace; white-space:pre; margin:6px 0; border-radius:6px }
+[data-auto-link] { border-top:1px solid var(--nr-edge); padding-top:10px; margin-top:12px; font-size:13px }
+[data-auto-link] header { font-weight:600; margin-bottom:4px }
+[data-auto-link] code { color:var(--nr-tone); background:var(--nr-tint); padding:1px 3px; border-radius:4px }
+[data-auto-link] details { border:none; padding:0; margin-top:8px }
+[data-auto-link] details>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));
+  gap:8px; margin-top:8px; color:var(--nr-muted) }
+[data-auto-link] pre { margin:2px 0 0; white-space:pre-wrap; color:var(--nr-ink) }
 @container (max-width: 520px) {
   .nr-pickers { grid-template-columns:minmax(0,1fr) }
 }

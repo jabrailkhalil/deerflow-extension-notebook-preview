@@ -1,0 +1,143 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {review} from "../deerflow_extension_notebook_preview/static/dist/single.mjs";
+import {cases} from "./printed-controls.mjs";
+
+const plain = cases().find(row => row.id === "plain").book;
+const [matrix, report] = plain.cells;
+const heading = {cell_type: "markdown", source: "### Classification metrics", metadata: {}};
+const stdout = text => ({output_type: "stream", name: "stdout", text});
+const code = (source, ...outputs) => ({cell_type: "code", metadata: {}, source, outputs});
+const log = code("print('score', score)", stdout("score 0.8\n"));
+const metric = args => ({...report, source: `print(classification_report(${args}))`});
+
+// Markdown consumes a cell number but no execution count. Explicit counts
+// override the defaults for tests simulating stale or re-executed cells.
+function notebook(cells) {
+  let count = 0;
+  return structuredClone({...plain, cells: cells.map((cell, i) => ({
+    ...(cell.cell_type === "code" ? {execution_count: ++count} : {}),
+    ...cell, id: "link-" + i
+  }))});
+}
+
+test("the original adjacent fixture still links without changing the saved notebook", () => {
+  const book = structuredClone(plain);
+  const {checked} = review(book);
+  assert.deepEqual(book, plain);
+  assert.equal(checked.length, 1);
+  assert.equal(checked[0].matrixCell, 1);
+  assert.equal(checked[0].reportCell, 2);
+  assert.equal(checked[0].conflict, false);
+});
+
+// Both matrices have the same size and supports. Only the first agrees with
+// the saved report. Neither agreement nor disagreement establishes provenance.
+function scenario(name, build, pair) {
+  test("cross-cell evidence / " + name, () => {
+    for (const conflict of [false, true]) {
+      const m = code(matrix.source, conflict ? stdout("[[7 3]\n [2 3]]\n") : matrix.outputs[0]);
+      const r = code(report.source, report.outputs[0]);
+      const result = review(notebook(build(m, r)));
+      const variant = conflict ? "conflicting scores" : "matching scores";
+      assert.ok(result.matrices.length && result.reports.length, "missing saved tables for " + variant);
+      const links = result.checked.map(({matrixCell, reportCell, conflict}) =>
+        ({matrixCell, reportCell, conflict}));
+      assert.deepEqual(links, pair ? [{matrixCell: pair[0], reportCell: pair[1], conflict}] : [], variant);
+    }
+  });
+}
+
+scenario("markdown", (m, r) => [m, heading, r], [1, 3]);
+scenario("reverse order across a scalar log", (m, r) => [r, log, m], [3, 1]);
+scenario("markdown and a scalar log", (m, r) => [m, heading, log, r], [1, 4]);
+scenario("display names", m => [m, metric("y_test, pred, target_names=['0', '1']")], [1, 2]);
+scenario("explicit precision", m => [m, metric("y_test, pred, digits=2")], [1, 2]);
+
+for (const [name, source, ...outputs] of [
+  ["reassigned predictions", "pred = model.predict(X_test)"],
+  ["in-place change", "pred[:] = pred_b"],
+  ["changed truth", "y_test, y_valid = y_valid, y_test"],
+  ["indirect mutation", "postprocess(pred, inplace=True)"],
+  ["assignment in a log", "print('score', (pred := next_run()))", stdout("score 0.8\n")],
+  ["log with a method call", "print('score', model.evaluate())", stdout("score 0.8\n")],
+  ["log with a second statement", log.source + "; pred = pred_b", ...log.outputs],
+  ["assignment in a source fragment", [log.source + "\n", "pr", "ed = pred_b"], ...log.outputs],
+  ["assignment after a bare carriage return", log.source + "\rpred = pred_b", ...log.outputs],
+  ["different split announced", "print('Validation fold 2')", stdout("Validation fold 2\n")],
+  ["log interrupted by a warning", log.source, ...log.outputs,
+    {output_type: "stream", name: "stderr", text: "RuntimeWarning: invalid value\n"}],
+  ["log with an error", log.source, ...log.outputs,
+    {output_type: "error", ename: "ValueError", evalue: "aborted", traceback: []}],
+  ["log with a saved table", log.source, ...log.outputs, report.outputs[0]]
+]) scenario(name, (m, r) => [m, code(source, ...outputs), r]);
+
+for (const [name, args] of [
+  ["different prediction run", "y_test, pred_2"],
+  ["different truth split", "y_valid, pred"],
+  ["reversed argument roles", "pred, y_test"],
+  ["indexed predictions", "y_test, pred[mask]"],
+  ["new predictions", "y_test, model.predict(X_test)"],
+  ["selected labels", "y_test, pred, labels=[0, 1]"],
+  ["weighted rows", "y_test, pred, sample_weight=w"],
+  ["expanded options", "y_test, pred, **settings"],
+  ["dynamic target names", "y_test, pred, target_names=get_names()"],
+  ["digits disagree with saved precision", "y_test, pred, digits=4"]
+]) scenario(name, m => [m, heading, metric(args)]);
+
+scenario("skipped execution across markdown", (m, r) => [m, heading, {...r, execution_count: 3}]);
+scenario("re-run log", (m, r) => [m, {...log, execution_count: 4}, r]);
+scenario("unknown log execution", (m, r) => [m, {...log, execution_count: null}, r]);
+scenario("call in a multiline example", (m, r) =>
+  [m, heading, {...r, source: 'example = """\n' + r.source + '\n"""\nprint(saved_report)'}]);
+scenario("substituted input inside the report cell", (m, r) =>
+  [m, heading, {...r, source: "pred = pred_b\n" + r.source}]);
+// Even when just the last matrix agrees, the two runs are ambiguous.
+scenario("two matrices for one report", (m, r) =>
+  [m, heading, r, log, code(matrix.source, matrix.outputs[0])]);
+scenario("two reports for one matrix", (m, r) => [r, log, m, heading, r]);
+
+// A bare expression and a print produce different saved output types.
+const scoreCall = "accuracy_score(y_test, pred)";
+const resultAt = (text, execution_count = 2) => ({
+  output_type: "execute_result", execution_count, metadata: {}, data: {"text/plain": text}
+});
+scenario("bare accuracy with its result", (m, r) => [m, code(scoreCall, resultAt("0.8")), r], [1, 3]);
+scenario("bare accuracy with only stdout", (m, r) => [m, code(scoreCall, stdout("0.8\n")), r]);
+scenario("result from an earlier execution", (m, r) => [m, code(scoreCall, resultAt("0.8", 1)), r]);
+scenario("printed score saved as a result", (m, r) => [m, code(log.source, resultAt("score 0.8")), r]);
+scenario("missing separator after score label", (m, r) => [m, code(log.source, stdout("score007\n")), r]);
+scenario("wrong table announced", (m, r) =>
+  [m, code("print('Confusion matrix')", stdout("Confusion matrix\n")), r]);
+
+// A generic heading can describe the same evaluation. A named experiment
+// or split can introduce a different run even when variable names recur.
+scenario("blank markdown", (m, r) => [m, {...heading, source: " \n"}, r], [1, 3]);
+scenario("report heading", (m, r) => [m, {...heading, source: "## Classification report"}, r], [1, 3]);
+for (const source of ["## Model B", "### Validation split", "## Fold 2", "## Model B — validation fold 2"]) {
+  scenario("possible run change " + source, (m, r) => [m, {...heading, source}, r]);
+}
+
+// The old two-name parser must not revive a link rejected by the source checks.
+scenario("prediction name rebound by an import", (m, r) => [
+  {...m, source: "print(confusion_matrix(y_test, accuracy_score))"},
+  code("from sklearn.metrics import accuracy_score\n" + log.source, ...log.outputs),
+  {...r, source: "print(classification_report(y_test, accuracy_score))"}
+]);
+scenario("truth also used as predictions", m => [
+  {...m, source: "print(confusion_matrix(y_test, y_test))"}, metric("y_test, y_test")
+]);
+scenario("keywords in prediction preparation", (m, r) =>
+  [{...m, source: "pred = for.predict(in)\n" + m.source}, r]);
+scenario("keyword as a class name source", m => [m, metric("y_test, pred, target_names=class.classes_")]);
+scenario("nonbreaking space as Python syntax", m => [m, metric("y_test,\u00a0pred")]);
+
+test("a missing execution count cannot stand in for an explicit null", () => {
+  const book = structuredClone(plain);
+  book.cells[0].execution_count = book.cells[1].execution_count = null;
+  assert.equal(review(book).checked.length, 1);
+  delete book.cells[0].execution_count;
+  assert.deepEqual(review(book).checked, []);
+  delete book.cells[1].execution_count;
+  assert.deepEqual(review(book).checked, []);
+});

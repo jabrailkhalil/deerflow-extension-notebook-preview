@@ -1,5 +1,6 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
 import { readClassificationReport } from "./classification.mjs";
+import { describe, isMetricHeading } from "./links.mjs";
 
 const cap = 8 * 1024 * 1024;
 function join(parts, max) {
@@ -157,8 +158,10 @@ function collect(cell,index,out,budget){
   }
   out.hasOutput=true;
   if(items.length>2048){limited();return;}
-  let plain=true,raw="",chunks=[],newlines=0,failed=false,extra=false;
-  const found=[];
+  let plain=true,raw="",chunks=[],newlines=0,failed=false;
+  const found=[],trace=[];
+  const scalarResult=items.length===1 && items[0]?.output_type==="execute_result" &&
+    items[0].execution_count===cell.execution_count && Object.keys(items[0].data??{}).length===1;
   function flush() {
     if (!raw) return;
     // A table may straddle stdout records. Locate its first printed
@@ -180,11 +183,14 @@ function collect(cell,index,out,budget){
       if(!lines[i].trim())continue;
       if(--budget.lines<0){limited();failed=true;return;}
       const parsed=readBlock(lines,i,limited);
-      if(!parsed){extra=true;continue;}
+      if(!parsed){
+        if(trace.length<=64)trace.push(lines[i].trim());
+        continue;
+      }
       if (--budget.blocks<0){limited();failed=true;return;}
-      if(parsed.prefix)extra=true;
       const block={cell:index,...positions[i],...parsed};
       found.push(block);
+      if(trace.length<=64)trace.push(block);
       (block.matrix ? out.matrices : out.reports).push(block);
       i=parsed.end;
     }
@@ -210,14 +216,20 @@ function collect(cell,index,out,budget){
     if(!stream)flush();
   }
   if(!failed)flush();
-  if(failed || !found.length || found.length>2)return;
+  if(failed || found.length>2)return;
+  if((plain || (scalarResult && !found.length)) && !found.some(block=>block.prefix)){
+    const plan=describe(source,trace,scalarResult);
+    if(plan){
+      for(const row of plan.records)row.order=cell.execution_count;
+      return plan;
+    }
+  }
+  if(!found.length)return;
   const statements=expressions(source);
   const calls=statements.filter(Boolean);
   if(calls.length!==found.length || calls.some((c,i)=>c.matrix!==!!found[i].matrix ||
      (c.digits && c.digits!==found[i].digits)))return;
-  const strict=plain && !extra && statements.length===calls.length;
   const records=found.map((block,i)=>({block,args:calls[i].args,order:cell.execution_count}));
-  if(strict)return records;
   // Extra statements, warnings or log messages always require reader selection.
   if(records.length===2 && calls[0].args===calls[1].args && calls[0].matrix!==calls[1].matrix &&
      statements.indexOf(calls[1])===statements.indexOf(calls[0])+1) {
@@ -233,32 +245,59 @@ export function review(book) {
   const out={checked:[],suggested:[],matrices:[],reports:[],missing:[],limited:false,hasOutput:false};
   const budget={chars:cap,blocks:100,lines:65536};
   const candidates=[],used=new Map();
-  function pair(a,b){
+  const frequencies=new Map();
+  for(const cell of book.cells){
+    const n=cell?.execution_count;
+    if(cell?.cell_type==="code" && n!=null)frequencies.set(n,(frequencies.get(n)||0)+1);
+  }
+  function pair(a,b,between=[]){
     if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
+    if(between.some(x=>x.args && x.args!==a.args))return;
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
-    const valid=n=>n==null || (Number.isSafeInteger(n) && n>=0);
-    const stale=!valid(a.order) || !valid(b.order) || (m.cell!==r.cell &&
-      ((a.order==null)!==(b.order==null) || (a.order!=null && b.order!==a.order+1)));
-    candidates.push({m,r,stale});
+    const run=[a.order,...between.map(x=>x.order),b.order];
+    const distance=Math.abs(m.cell-r.cell);
+    const valid=n=>n==null || (Number.isSafeInteger(n) && n>0);
+    const legacy=distance===1 && run.every(n=>n===null);
+    const stale=run.some(n=>!valid(n)) || (distance>0 && !legacy &&
+      run.some((n,i)=>n==null || frequencies.get(n)!==1 || n!==a.order+i));
+    const [actual,predicted]=a.args.split(",");
+    const link={actual,predicted,via:distance===0?"same":distance===1?"adjacent":"bridge",
+      skipped:Math.max(0,distance-1),matrixRun:(a.block.matrix ? a.order:b.order)??null,
+      reportRun:(a.block.matrix ? b.order:a.order)??null};
+    candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
-  let previous;
+  let previous,between=[];
   for(const [i,cell] of book.cells.entries()){
     if(!cell || !["code","markdown","raw"].includes(cell.cell_type))throw new TypeError("Invalid cell");
-    const records=cell.cell_type==="code" && collect(cell,i+1,out,budget);
+    // A heading does not run. Only recognised scalar output can cross an
+    // executable cell. Everything else ends the current chain.
+    if(previous && i+1-previous.block.cell>6)previous=null;
+    if(cell.cell_type==="markdown" && cell.execution_count==null && !cell.outputs?.length &&
+       isMetricHeading(join(cell.source,256)))continue;
+    const plan=cell.cell_type==="code" && collect(cell,i+1,out,budget);
     if(out.limited)break;
+    if(plan && plan.records.length===0){
+      if(previous)between.push({order:cell.execution_count,args:plan.scoreArgs});
+      continue;
+    }
+    const records=plan?.records;
     if(records?.length===2)pair(...records);
-    else if(previous && records)pair(previous,records[0]);
+    else if(previous && records && !plan.prepared)pair(previous,records[0],between);
     previous=records?.length===1 ? records[0] : null;
+    between=[];
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};
   const languages=[book.metadata?.language_info?.name,book.metadata?.kernelspec?.language].filter(x=>x!=null);
   const python=languages.length>0 && languages.every(lang=>typeof lang==="string" && /^python[23]?$/i.test(lang));
-  for(const {m,r,stale} of candidates){
+  for(const {m,r,stale,link} of candidates){
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
     const result=compare(m,r);
-    if(result)(stale || !python ? out.suggested : out.checked).push(result);
+    if(result){
+      if(stale || !python)out.suggested.push(result);
+      else out.checked.push({...result,link});
+    }
   }
   return out;
 }

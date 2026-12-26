@@ -5,6 +5,7 @@
     "static/dist/index.mjs",
     "static/dist/workspace.mjs",
     "static/dist/single.mjs",
+    "static/dist/links.mjs",
     "static/dist/single-view.mjs",
     "static/dist/parse.mjs",
     "static/dist/theme.mjs",

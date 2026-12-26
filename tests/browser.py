@@ -22,7 +22,7 @@ class Assets(BaseHTTPRequestHandler):
         elif self.path in [
             "/parse.mjs", "/index.mjs", "/theme.mjs", "/replay.mjs", "/workspace.mjs",
             "/audit.mjs", "/findings.mjs", "/chart.mjs", "/signals.mjs",
-            "/classification.mjs", "/single.mjs", "/single-view.mjs",
+            "/classification.mjs", "/single.mjs", "/single-view.mjs", "/links.mjs",
         ]:
             data = (DIST / self.path[1:]).read_bytes()
             mime = "text/javascript"

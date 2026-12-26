@@ -26,9 +26,18 @@ per-class recall, precision and F1. It looks for a one-to-one assignment
 of classes, since the printed matrix does not identify its rows. A possible
 assignment does not establish that the predictions came from the same run.
 
-Automatic comparisons require plain calls to print a confusion matrix and a
-classification report with the same two variable names in one cell or in two
-adjacent cells. Other tables require an explicit choice. Check the code and
+Replay connects printed tables by matching both variable names in order,
+before checking any numbers. It follows simple Python calls, locally printed
+assignments and a small set of display options. It can cross up to five
+intervening cells containing ordinary metric headings or scalar scores.
+Cross-cell links need consecutive, unique positive execution counts. For
+legacy adjacent cells only, two explicit null counts are also accepted.
+A new prediction, an unexplained output, an unsupported statement or a
+competing link stops automatic pairing. The UI shows the calls and their
+saved run numbers. This is static evidence. Edited outputs and changes in
+kernel state cannot always be detected.
+
+Other tables require an explicit choice. Check the code and
 the raw outputs before selecting them. Only use unweighted counts from the
 same single-label classification task. Historical reports with no accuracy
 line get a partial check. Micro averages are never substituted for accuracy.

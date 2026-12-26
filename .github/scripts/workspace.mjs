@@ -320,6 +320,60 @@ try {
   await reset();
   console.log("Single notebook conflicts, explicit pairing, missing evidence and reset passed.");
 
+  // The same names and saved numbers appear on both sides of the middle
+  // cell. Changing the predictions there must prevent an automatic finding.
+  const matrixSource = "print(confusion_matrix(y_test, y_pred))";
+  const reportSource = "print(classification_report(y_test, y_pred))";
+  async function checkBridge(middle, reportRun) {
+    const bytes = Buffer.from(JSON.stringify({
+      nbformat:4, nbformat_minor:4, metadata:{kernelspec:{name:"python3", language:"python", display_name:"Python 3"}},
+      cells:[
+        code(matrixSource, "[[12 3 0]\n [0 14 1]\n [2 1 12]]\n", 7),
+        middle,
+        code(reportSource, report, reportRun),
+      ],
+    }));
+    await pick("first", "iris-evaluation.ipynb", bytes);
+    await single.click();
+    const panel = workspace.locator('[data-single-review="ready"]');
+    await panel.waitFor({timeout:15000});
+    return panel;
+  }
+  const bridge = await checkBridge({cell_type:"markdown", metadata:{}, source:"## Classification report"}, 8);
+  const mismatch = bridge.locator("[data-single-pair=conflict]");
+  assert.deepEqual(await mismatch.locator("b").allTextContents(), ["38 / 45", "0.93"]);
+  assert.match(await mismatch.innerText(), /diagonal total disagrees/);
+  const link = mismatch.locator("[data-auto-link=bridge]");
+  assert.deepEqual(await link.locator("code").allTextContents(), ["y_test", "y_pred"]);
+  assert.match(await link.innerText(), /1 intervening cell/);
+  assert.match(await link.innerText(), /Cell 1 \(execution 7\) → Cell 3 \(execution 8\)/);
+  assert(await link.locator("pre").first().isHidden());
+  await link.locator("summary").click();
+  assert.deepEqual(await link.locator("pre").allTextContents(), [matrixSource, reportSource]);
+  for (const [name,size] of [["bridge",desktop],["bridge-mobile",{width:390,height:1100}]]) {
+    await page.setViewportSize(size);
+    assert(await link.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const panel = el.closest("[data-single-review]");
+      const bounds = panel.getBoundingClientRect();
+      return box.top >= bounds.top && box.bottom <= bounds.bottom + 1 &&
+        panel.scrollWidth <= panel.clientWidth + 1 && [...el.querySelectorAll("pre")].every(pre =>
+          pre.clientHeight > 0 && pre.scrollWidth <= pre.clientWidth + 1);
+    }), "Link or code clipped on " + name);
+    await shot(bridge, name);
+  }
+  await page.setViewportSize(desktop);
+  await reset();
+  for (const [middleRun, reportRun] of [[null, 8], [8, 9]]) {
+    const rebound = await checkBridge(code("y_pred = other_predictions", "", middleRun), reportRun);
+    assert.equal(await rebound.locator("[data-single-pair], [data-auto-link]").count(), 0);
+    assert.match(await rebound.innerText(), /No tables were paired automatically/);
+    assert.equal(await rebound.locator("[data-block=matrix]").inputValue(), "");
+    assert.equal(await rebound.locator("[data-block=report]").inputValue(), "");
+    await reset();
+  }
+  console.log("Cross-cell link and rebind controls passed.");
+
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
     cell.outputs = [];
