@@ -66,6 +66,9 @@ inside either notebook is required. Replay looks for these kinds of evidence.
   each matching cell's stdout. Labels, row order, positive integer supports
   and decimal precision must match. A legacy `avg / total` line leaves
   accuracy blank. Multiple reports in one cell remain raw output.
+  The comparison assumes unweighted counts. It excludes impossible rounded
+  counts, inconsistent F1 or aggregate values and ambiguous class names.
+  These checks cannot authenticate a report.
   Each report supports 2–40 classes with 1–6 decimal places, up to 160
   class rows per comparison. The threshold is inclusive and stays local.
   Equal printed accuracy can result from rounding. Equal supports do not

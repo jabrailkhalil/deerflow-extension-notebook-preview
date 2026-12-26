@@ -324,3 +324,21 @@ test("do not pair class labels with differing whitespace or changed report preci
   const b=table.replace(/(\d\.\d\d)\b/g,x=>x+"0");
   assert.equal((await row(stream(table),stream(b))).classification,undefined);
 });
+
+test("invisible or canonically duplicated labels cannot identify distinct classes", async () => {
+  for (const name of ["setosa\uFE0F","\u034f","\u00a0iris"]) {
+    assert.equal((await row(stream(table.replace("versicolor",name)))).classification,undefined);
+  }
+  const duplicate=table.replace("setosa","café").replace("versicolor","cafe\u0301");
+  assert.equal((await row(stream(duplicate))).classification,undefined);
+});
+
+test("impossible rounded hit counts and conflicting summaries cannot change a floor", async () => {
+  for(const bad of [
+    table.replace("0.93      0.87","0.93      0.86"),
+    table.replace("0.88      0.93","0.88      0.80").replace("0.93      0.87","0.93      1.00"),
+    table.replace("macro avg       0.93","macro avg       0.42"),
+    table.replaceAll("0.93        45","0.94        45").replace("avg       0.93      0.93","avg       0.93      0.94"),
+    table.replace("0.88      0.93      0.90","0.88      0.93      0.93")
+  ]) assert.equal((await row(stream(table),stream(bad))).classification,undefined);
+});

@@ -6,13 +6,33 @@ import {testPrinted} from "./signals.mjs";
 const reserved = /^(?:accuracy|(?:macro|micro|samples|weighted) avg|avg \/ total)$/i;
 const fraction = /^(?:0\.[0-9]{1,6}|1\.0{1,6})$/;
 const positive = /^[1-9][0-9]{0,7}$/;
+const units = value=>Number(value.replace(".",""));
+
+// Keep both endpoints: implementations can round a half step either way.
+// The caps on precision, rows and support keep every product below 2^53.
+function possibleHits(value, support, scale) {
+  const centre = 2*units(value);
+  return [
+    Math.max(0,Math.ceil((centre-1)*support/(2*scale))),
+    Math.min(support,Math.floor((centre+1)*support/(2*scale)))
+  ];
+}
+
+// F1 is the harmonic mean of precision and recall. Work in half units of
+// the last decimal place, allowing all three scores to be rounded.
+function possibleF1([p,r,f]) {
+  const x = Math.max(0,2*p-1), y = Math.max(0,2*r-1);
+  return 2*x*y <= (2*f+1)*(x+y) &&
+    2*(2*p+1)*(2*r+1) >= (2*f-1)*(2*p+2*r+2);
+}
 
 function read(cell) {
   if (cell.limited || cell.omitted || cell.outputs.length !== 1) return;
   const [out] = cell.outputs;
   if (out.output_type !== "stream" || out.name !== "stdout" || out.text !== cell.visible[0]) return;
   const text = out.text.replace(/\r\n/g,"\n");
-  if (text.length > 20000 || /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u.test(text.replaceAll("\n",""))) return;
+  if (text.length > 20000 ||
+      /[\p{Cf}\p{Cc}\p{Z}\p{Default_Ignorable_Code_Point}]/u.test(text.replace(/[ \n]/g,""))) return;
   const raw = text.trim().split("\n");
   const lines = raw.map(line=>line.trim().replace(/ +/g," "));
   if (lines.length > 46 || lines[0] !== "precision recall f1-score support" || lines[1] !== "") return;
@@ -24,29 +44,37 @@ function read(cell) {
     digits ??= token.length-2;
     return token.length === digits+2;
   };
-  const names = new Set(), rows = [];
-  let total = 0;
+  const names = new Set(), rows = [], sums = [0,0,0], weightedSums = [0,0,0];
+  let total = 0, minHits = 0, maxHits = 0;
   for (let i=2;i<split;i++) {
     const cells = lines[i].split(" ");
     const label = cells.slice(0,-4).join(" ");
     const [precision,recall,f1,support] = cells.slice(-4);
-    if (!label || label.length>96 || names.has(label) || reserved.test(label) ||
+    const key = label.normalize("NFC");
+    if (!label || label.length>96 || names.has(key) || reserved.test(label) ||
         !raw[i].trimStart().startsWith(label+" ") ||
         !positive.test(support) || ![precision,recall,f1].every(score)) return;
-    names.add(label);
+    const metrics = [precision,recall,f1].map(units);
+    const [min,max] = possibleHits(recall,Number(support),10**digits);
+    if (min>max || !possibleF1(metrics)) return;
+    minHits += min;
+    maxHits += max;
+    metrics.forEach((v,j)=>{
+      sums[j] += v;
+      weightedSums[j] += v*Number(support);
+    });
+    names.add(key);
     rows.push({label, recall, support:Number(support)});
     total += Number(support);
   }
   const tail = lines.slice(split+1);
   // Rounding each row and the mean independently can cost one last-place unit.
-  const units = value=>Number(value.replace(".",""));
   const mean = (line, name, weighted) => {
     if (!line.startsWith(name+" ")) return false;
     const values = line.slice(name.length+1).split(" ");
     if (values.length!==4 || values[3]!==String(total) || !values.slice(0,3).every(score)) return false;
     const n = weighted ? total : rows.length;
-    return Math.abs(rows.reduce((sum,r)=>sum+units(r.recall)*(weighted?r.support:1),0) -
-      units(values[1])*n) <= n;
+    return (weighted ? weightedSums : sums).every((sum,j)=>Math.abs(sum-units(values[j])*n)<=n);
   };
   // Older reports have no accuracy line. Never substitute avg / total.
   if (tail.length===1 && mean(tail[0],"avg / total",true)) return {rows, digits, accuracy:null};
@@ -54,6 +82,8 @@ function read(cell) {
   const parts = tail[0].split(" ");
   if (parts.length!==3 || parts[0]!=="accuracy" || !score(parts[1]) || parts[2]!==String(total) ||
       parts[1]!==tail[2].split(" ")[3]) return;
+  const [min,max] = possibleHits(parts[1],total,10**digits);
+  if (Math.max(min,minHits)>Math.min(max,maxHits)) return;
   return {rows, digits, accuracy:parts[1]};
 }
 
