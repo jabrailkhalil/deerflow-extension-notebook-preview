@@ -3,6 +3,7 @@ import {maxBytes, previewNotebook, staticChunks} from "./parse.mjs";
 import {assess} from "./findings.mjs";
 import {compareCharts} from "./chart.mjs";
 import {measurements} from "./signals.mjs";
+import {compareClassification} from "./classification.mjs";
 
 function reject() {
   throw Error("Unsupported notebook");
@@ -275,10 +276,18 @@ function build(left, right, previous, jobs) {
   if (jobs && (state==="same" || state==="different")) {
     const budget = {plots:16, points:16000};
     let remaining = 64;
+    let remainingClasses = 160;
     for (const [i,row] of rows.entries()) {
       const x = a.cells[i], y = b.cells[i];
       const chart = compareCharts(x,y,equal,budget);
       if (chart) row.chart=chart;
+      if (remainingClasses && a.kernel && x.source.trim()) {
+        const found = compareClassification(x,y);
+        if (found && found.rows.length <= remainingClasses) {
+          row.classification = found;
+          remainingClasses -= found.rows.length;
+        }
+      }
       if (remaining && !x.omitted && !y.omitted && !x.conflictingTextCount && !y.conflictingTextCount) {
         const found = measurements(x,y).slice(0,remaining);
         if (found.length) row.metrics=found;
@@ -321,11 +330,16 @@ export function summary(result) {
   return {
     format:"notebook-replay/1", state, comparable, kernelDiff, aligned, total, rightTotal, changed, images,
     edits:result.edits.map(e => e.cell),
-    rows:result.rows.map(({cell, other, sourceSame, changed, images, pngOnly, samePrior, error, hasOutput, missing, limited, impact, chart, metrics}) =>
+    rows:result.rows.map(({cell, other, sourceSame, changed, images, pngOnly, samePrior, error, hasOutput, missing, limited, impact, chart, metrics, classification}) =>
       ({cell, other, sourceSame, changed, images, pngOnly, samePrior, error, hasOutput, missing, limited,
         ...(impact ? {impact:impact.kind} : {}), ...(chart ? {chart:chart.kind} : {}),
         ...(chart?.leaders ? {categories:chart.leaders.total, leadChanges:chart.leaders.flips,
           tieChanges:chart.leaders.ties} : {}),
+        ...(classification ? {recall:{
+          classes:classification.rows.length,
+          lower:classification.rows.filter(r=>r.kind==="lower").length,
+          higher:classification.rows.filter(r=>r.kind==="higher").length,
+        }} : {}),
         ...(metrics ? {measurements:metrics.length} : {})})),
   };
 }

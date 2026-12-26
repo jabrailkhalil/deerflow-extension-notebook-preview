@@ -9,6 +9,7 @@
     "static/dist/replay.mjs",
     "static/dist/chart.mjs",
     "static/dist/signals.mjs",
+    "static/dist/classification.mjs",
     "static/dist/findings.mjs",
     "static/dist/audit.mjs"
   ]

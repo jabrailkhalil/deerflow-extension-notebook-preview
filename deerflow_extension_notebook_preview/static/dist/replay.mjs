@@ -3,6 +3,7 @@ import {maxBytes} from "./parse.mjs";
 import {sensitivity, pngDigest} from "./findings.mjs";
 import {chartPanel} from "./chart.mjs";
 import {metricPanel} from "./signals.mjs";
+import {classificationPanel} from "./classification.mjs";
 
 export async function answerDigest(bytes, port) {
   let value = null;
@@ -181,7 +182,9 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
       incomplete:t("Not enough execution evidence", "执行信息不足"),
     };
     const figures = rows.filter(r => r.impact);
-    const native = rows.filter(r => r.chart || r.metrics);
+    const native = rows.filter(r => r.chart || r.metrics || r.classification);
+    const reports = rows.filter(r => r.classification);
+    const moved = reports.filter(r=>r.classification.rows.some(v=>v.kind!=="same"));
     const groups = rows.flatMap(r => r.chart?.leaders ? [r.chart.leaders] : []);
     const flips = groups.reduce((n, item) => n + item.flips, 0);
     const ties = groups.reduce((n, item) => n + item.ties, 0);
@@ -195,7 +198,21 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     if (ties) heading = t("Category tie changed", "类别并列情况有变化");
     if (flips) heading = t("Category leader changed", "类别领先者变更");
     if (flips + ties > 1) heading = t("Category leaders changed", "多个类别的领先者有变化");
+    if (moved.length && !flips && !ties) heading=t("Class recall changed","类别召回率有变化");
     add(headline, "h2", heading);
+    if (moved.length) {
+      const {classification,cell} = moved[0];
+      const lower = classification.rows.filter(r=>r.kind==="lower");
+      const pool = lower.length ? lower : classification.rows.filter(r=>r.kind==="higher");
+      const size = r=>Math.abs(Number(r.after.replace(".",""))-Number(r.before.replace(".","")));
+      const chosen = pool.reduce((a,b)=>size(a)>=size(b)?a:b);
+      const line = add(headline,"div");
+      line.dataset.recallSummary = "";
+      add(line,"span",t("Cell ","单元格 ")+cell+" · "+t("Recall","召回率"));
+      add(line,"bdi",chosen.label);
+      add(line,"strong",chosen.before+" → "+chosen.after);
+      if (moved.length>1) add(line,"small",t("Reports with changes: ","有变化的报告数：")+moved.length);
+    }
     if (flips || ties) {
       const line = add(headline,"div");
       line.dataset.leaderSummary = "";
@@ -238,9 +255,9 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
     if (figures.some(r=>r.impact.values)) add(headline, "small", t(
       "Each verdict covers one recorded rule. Replay checks the PNG link but cannot authenticate the recorded measurements.",
       "每项判断仅针对一条记录的规则。Replay 会检查 PNG 关联，无法验证记录的测量值是否真实。"));
-    const rank = r => r.chart?.leaders?.changed ? -4 : r.chart ? -3 :
-      r.metrics ? -2 : r.impact ? priority.indexOf(r.impact.kind) : priority.length;
-    const highlight = r => r.changed || r.error || r.metrics || r.chart || (r.impact && r.impact.kind !== "match");
+    const rank = r => moved.includes(r) ? -5 : r.chart?.leaders?.changed ? -4 : r.chart ? -3 :
+      r.classification || r.metrics ? -2 : r.impact ? priority.indexOf(r.impact.kind) : priority.length;
+    const highlight = r => r.changed || r.error || r.classification || r.metrics || r.chart || (r.impact && r.impact.kind !== "match");
     const changes = rows.filter(r => comparable ? highlight(r) : !r.sourceSame);
     if (focus || native.length) changes.sort((a,b) => rank(a) - rank(b));
     const unchanged = rows.filter(r => comparable && !highlight(r));
@@ -338,6 +355,7 @@ export function enableReplay({viewer, replay, bytes, zh, add, jump, context}) {
       if (row.other && row.other !== row.cell) add(top, "small", t("Local cell ", "本地单元格 ") + row.other);
       if (row.chart) chartPanel(card,row.chart,t,add,sides);
       if (row.metrics) metricPanel(card,row.metrics,t,add,sides);
+      if (row.classification) classificationPanel(card,row.classification,t,add,sides);
       if (row.impact && !(row.chart && row.impact.reason==="absent")) finding(card, row);
       const needsPair = !row.chart || row.impact || row.diff || row.saved || row.replay;
       if (!comparable || (needsPair && (row.changed || row.error || row.impact || row.metrics))) pair(card, row, !comparable);

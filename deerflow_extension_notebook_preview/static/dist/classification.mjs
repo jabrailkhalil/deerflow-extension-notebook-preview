@@ -1,0 +1,141 @@
+// Read one complete classification_report from one visible stdout stream.
+// Keep the original decimal strings. Counts of correct predictions cannot
+// generally be recovered from rounded recall and support alone.
+import {testPrinted} from "./signals.mjs";
+
+const reserved = /^(?:accuracy|(?:macro|micro|samples|weighted) avg|avg \/ total)$/i;
+const fraction = /^(?:0\.[0-9]{1,6}|1\.0{1,6})$/;
+const positive = /^[1-9][0-9]{0,7}$/;
+
+function read(cell) {
+  if (cell.limited || cell.omitted || cell.outputs.length !== 1) return;
+  const [out] = cell.outputs;
+  if (out.output_type !== "stream" || out.name !== "stdout" || out.text !== cell.visible[0]) return;
+  const text = out.text.replace(/\r\n/g,"\n");
+  if (text.length > 20000 || /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/u.test(text.replaceAll("\n",""))) return;
+  const raw = text.trim().split("\n");
+  const lines = raw.map(line=>line.trim().replace(/ +/g," "));
+  if (lines.length > 46 || lines[0] !== "precision recall f1-score support" || lines[1] !== "") return;
+  const split = lines.indexOf("",2);
+  if (split < 4 || split > 42) return;
+  let digits;
+  const score = token => {
+    if (!fraction.test(token)) return false;
+    digits ??= token.length-2;
+    return token.length === digits+2;
+  };
+  const names = new Set(), rows = [];
+  let total = 0;
+  for (let i=2;i<split;i++) {
+    const cells = lines[i].split(" ");
+    const label = cells.slice(0,-4).join(" ");
+    const [precision,recall,f1,support] = cells.slice(-4);
+    if (!label || label.length>96 || names.has(label) || reserved.test(label) ||
+        !raw[i].trimStart().startsWith(label+" ") ||
+        !positive.test(support) || ![precision,recall,f1].every(score)) return;
+    names.add(label);
+    rows.push({label, recall, support:Number(support)});
+    total += Number(support);
+  }
+  const tail = lines.slice(split+1);
+  // Rounding each row and the mean independently can cost one last-place unit.
+  const units = value=>Number(value.replace(".",""));
+  const mean = (line, name, weighted) => {
+    if (!line.startsWith(name+" ")) return false;
+    const values = line.slice(name.length+1).split(" ");
+    if (values.length!==4 || values[3]!==String(total) || !values.slice(0,3).every(score)) return false;
+    const n = weighted ? total : rows.length;
+    return Math.abs(rows.reduce((sum,r)=>sum+units(r.recall)*(weighted?r.support:1),0) -
+      units(values[1])*n) <= n;
+  };
+  // Older reports have no accuracy line. Never substitute avg / total.
+  if (tail.length===1 && mean(tail[0],"avg / total",true)) return {rows, digits, accuracy:null};
+  if (tail.length!==3 || !mean(tail[1],"macro avg",false) || !mean(tail[2],"weighted avg",true)) return;
+  const parts = tail[0].split(" ");
+  if (parts.length!==3 || parts[0]!=="accuracy" || !score(parts[1]) || parts[2]!==String(total) ||
+      parts[1]!==tail[2].split(" ")[3]) return;
+  return {rows, digits, accuracy:parts[1]};
+}
+
+export function compareClassification(a,b) {
+  const x = read(a);
+  if (!x) return;
+  const y = read(b);
+  if (!y || x.digits!==y.digits || x.rows.length!==y.rows.length) return;
+  const rows = [];
+  for (const [i,{label, support, recall:before}] of x.rows.entries()) {
+    const other = y.rows[i];
+    if (label!==other.label || support!==other.support) return;
+    const after = other.recall;
+    // Exactly one digit before the point and identical fractional widths.
+    const kind = before===after ? "same" : before>after ? "lower" : "higher";
+    rows.push({label,support,before,after,kind});
+  }
+  return {accuracy:[x.accuracy,y.accuracy],rows};
+}
+
+export function checkFloor(report, threshold) {
+  if (typeof threshold!=="string" || !/^(?:0|1|0?\.\d{1,6}|1\.0{1,6})$/.test(threshold)) return null;
+  const checks=report.rows.map(r=>testPrinted({tokens:[r.before,r.after]},">=",threshold).outcomes);
+  return {checks, outcomes:[0,1].map(i=>checks.every(result=>result[i]))};
+}
+
+export function classificationPanel(parent, report, t, add, titles) {
+  const block = add(parent,"div");
+  block.dataset.classification = "";
+  const {rows,accuracy} = report;
+  const [a,b] = accuracy;
+  const heading = add(block,"div");
+  add(heading,"strong",t("Recall by class","各类别召回率"));
+  const available = a!==null && b!==null;
+  const score = available && a===b ? t("Same printed accuracy · ","打印准确率相同 · ")+a :
+    t("Printed accuracy · ","打印准确率 · ")+(a??"—")+" → "+(b??"—");
+  add(heading,"span",score).dataset.accuracy = "";
+  if (!available) add(block,"small",t("A dash means no accuracy was printed.","横线表示未打印准确率。"));
+  const rule = add(block,"div");
+  rule.className = "recall-floor";
+  const label = add(rule,"label",t("All classes ≥ ","所有类别 ≥ "));
+  const input = add(label,"input");
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.maxLength = 48;
+  input.placeholder = "0–1";
+  input.dataset.recallFloor = "";
+  const answer = add(rule,"output");
+  answer.setAttribute("aria-live","polite");
+  const table = add(block,"table");
+  table.setAttribute("aria-label",t("Printed recall by class","各类别打印召回率"));
+  const header = add(table,"tr");
+  for (const name of [t("Class","类别"),...titles,t("Change","变化")]) add(header,"th",name).scope="col";
+  const cells = rows.map(r=>{
+    const tr = add(table,"tr");
+    tr.dataset.recall = r.kind;
+    const key = add(tr,"th");
+    key.scope = "row";
+    add(key,"bdi",r.label);
+    add(key,"small",t("Support ","支持数 ")+r.support);
+    const values = [r.before,r.after].map(v=>add(tr,"td",v));
+    const diff = Number(r.after.replace(".",""))-Number(r.before.replace(".",""));
+    const delta = add(tr,"td",diff===0 ? "—" :
+      (diff>0?"+":"−")+(Math.abs(diff)/10**(r.before.length-2)).toFixed(r.before.length-2));
+    delta.dataset.delta = "";
+    return values;
+  });
+  const yes = t("Yes","是"), no = t("No","否");
+  function update() {
+    const value = input.value.trim().replace(",",".");
+    const trial = checkFloor(report,value);
+    answer.textContent = trial ? trial.outcomes.map(met=>met?yes:no).join(" → ") :
+      value ? t("Enter 0 to 1","请输入 0 到 1") : t("Try a threshold","试设阈值");
+    input.setAttribute("aria-invalid",String(!!value && !trial));
+    cells.forEach((cols,i)=>cols.forEach((td,j)=>{
+      td.querySelector("small")?.remove();
+      if (trial && !trial.checks[i][j]) add(td,"small",t("Below","低于阈值"));
+    }));
+  }
+  input.oninput=update;
+  update();
+  add(block,"small",t(
+    "Only printed values are compared. Rounding can hide changes. Equal supports do not establish that the same examples were used.",
+    "只比较打印的数值。舍入可能掩盖变化，支持数相同也不代表样本相同。"));
+}

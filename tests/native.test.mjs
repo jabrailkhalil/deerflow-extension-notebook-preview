@@ -2,6 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {inspect, summary} from "../deerflow_extension_notebook_preview/static/dist/audit.mjs";
 import {testPrinted} from "../deerflow_extension_notebook_preview/static/dist/signals.mjs";
+import {checkFloor} from "../deerflow_extension_notebook_preview/static/dist/classification.mjs";
 import {maximumLabel} from "../deerflow_extension_notebook_preview/static/dist/chart.mjs";
 
 const book = (outputs, overrides = {}, kernel = "python") => new TextEncoder().encode(JSON.stringify({
@@ -241,4 +242,85 @@ test("missing execution counters on a result do not establish native evidence", 
     assert.equal(cell.chart?.traces,undefined);
     assert.equal(cell.metrics,undefined);
   }
+});
+
+// Two real Iris runs have 42 correct out of 45 but trade two class recalls.
+const table = [
+  "              precision    recall  f1-score   support", "",
+  "      setosa       1.00      1.00      1.00        15",
+  "  versicolor       0.88      0.93      0.90        15",
+  "   virginica       0.93      0.87      0.90        15", "",
+  "    accuracy                           0.93        45",
+  "   macro avg       0.93      0.93      0.93        45",
+  "weighted avg       0.93      0.93      0.93        45", ""
+].join("\n");
+const rerun = table.replace("0.88      0.93      0.90","1.00      0.80      0.89")
+  .replace("0.93      0.87      0.90","0.83      1.00      0.91")
+  .replaceAll("0.93      0.93      0.93","0.94      0.93      0.93");
+
+test("unchanged printed accuracy can conceal opposing class recall changes", async () => {
+  const result = await inspect(book([stream(table)]),book([stream(rerun)]));
+  const report = result.rows[0].classification;
+  assert.equal(result.state,"different");
+  assert.deepEqual(report.accuracy,["0.93","0.93"]);
+  assert.deepEqual(report.rows.map(r=>[r.label,r.before,r.after,r.kind]),[
+    ["setosa","1.00","1.00","same"], ["versicolor","0.93","0.80","lower"],
+    ["virginica","0.87","1.00","higher"]]);
+  assert.deepEqual(summary(result).rows[0].recall,{lower:1,higher:1,classes:3});
+  assert.doesNotMatch(JSON.stringify(summary(result)),/versicolor|0\.93|setosa|0\.80/);
+  const reverse=await row(stream(rerun),stream(table));
+  assert.deepEqual(reverse.classification.rows.map(r=>r.kind),["same","higher","lower"]);
+});
+
+test("a legacy weighted average never becomes a printed accuracy", async () => {
+  const old=table.split("    accuracy")[0]+"avg / total       0.93      0.93      0.93        45\n";
+  const res=await row(stream(old.replaceAll("\n","\r\n")),stream(rerun));
+  assert.deepEqual(res.classification.accuracy,[null,"0.93"]);
+  assert.equal(res.classification.rows[1].kind,"lower");
+});
+
+test("abstain when report evidence is not unique, complete and aligned", async () => {
+  const entries = [
+    rerun.replace("setosa","virginica"),rerun.replace("setosa","accuracy"),
+    rerun.replace("setosa","set\u202eosa"),rerun.replace("setosa","SETOSA"),
+    rerun.replace("setosa","change").replace("versicolor","setosa").replace("change","versicolor"),
+    rerun.replace("15\n","0\n"),rerun.replace("15\n","15.0\n"),
+    rerun.replace("15\n","16\n").replaceAll("45\n","46\n"),
+    rerun.replace("45\n","40\n"),rerun.replace("0.80","1.05"),rerun.replace("0.80","0.800"),
+    rerun.replace("0.80","NaN"),rerun.replace("0.80","0.01"),
+    rerun.replace("accuracy","micro avg"),rerun.split("weighted avg")[0],rerun+rerun,
+    "Accuracy: 1.0\n"+rerun,rerun+"trailing text",rerun+" ".repeat(20100)
+  ];
+  for (const bad of entries) {
+    assert.equal((await row(stream(table),stream(bad))).classification,undefined,bad.slice(0,200));
+  }
+  for(const outputs of [[stream(rerun,"stderr")],[stream(rerun),stream(rerun)],
+    [data({"text/plain":rerun,"text/html":"<p>1.0</p>"})],
+    [data({"text/plain":rerun})], [stream(rerun),...Array(20).fill(stream(""))]]) {
+    assert.equal((await inspect(book([stream(table)]),book(outputs))).rows[0].classification,undefined);
+  }
+  for(const other of [book([stream(rerun)],{source:"different()"}),book([stream(rerun)],{},"R"),
+    book([stream(rerun)],{execution_count:null}),book([stream(rerun),{output_type:"error",ename:"x",evalue:"x",traceback:[]}])]) {
+    assert.equal((await inspect(book([stream(table)]),other)).rows[0].classification,undefined);
+  }
+  const anon=s=>new TextEncoder().encode(JSON.stringify({nbformat:4,metadata:{},
+    cells:[{cell_type:"code",execution_count:1,source:"f()",outputs:[stream(s)]}]})).buffer;
+  assert.equal((await inspect(anon(table),anon(rerun))).rows[0].classification,undefined);
+});
+
+test("the optional recall floor applies to every row, including exact equality", async () => {
+  const {classification:c}=await row(stream(table),stream(rerun));
+  assert.deepEqual(checkFloor(c,"0.80").outcomes,[true,true]);
+  assert.deepEqual(checkFloor(c,".800001").outcomes,[true,false]);
+  assert.deepEqual(checkFloor(c,"0.87").checks,[[true,true],[true,false],[true,true]]);
+  assert.deepEqual(checkFloor(c,"1").outcomes,[false,false]);
+  for (const x of ["",1,"-0.1","1.1","0.8000001","2e-1","<1","0.8%","NaN","0."])
+    assert.equal(checkFloor(c,x),null);
+});
+
+test("do not pair class labels with differing whitespace or changed report precision", async () => {
+  const a=table.replace("setosa","class name");
+  assert.equal((await row(stream(a),stream(a.replace("class name","class  name")))).classification,undefined);
+  const b=table.replace(/(\d\.\d\d)\b/g,x=>x+"0");
+  assert.equal((await row(stream(table),stream(b))).classification,undefined);
 });

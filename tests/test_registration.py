@@ -34,6 +34,7 @@ class InstalledTests(unittest.TestCase):
         self.assertIn("static/dist/findings.mjs", spec["files"])
         self.assertIn("static/dist/chart.mjs", spec["files"])
         self.assertIn("static/dist/signals.mjs", spec["files"])
+        self.assertIn("static/dist/classification.mjs", spec["files"])
         self.assertIn("static/dist/audit.mjs", spec["files"])
         for f in spec["files"]:
             self.assertEqual((self.installed / f).read_bytes(), (root / f).read_bytes())

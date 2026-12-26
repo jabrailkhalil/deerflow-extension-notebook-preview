@@ -184,6 +184,26 @@ export const theme = `
 .nb [data-leader-row]:not([data-leader-row=stable]) { background:color-mix(in srgb,var(--tone) 6%,var(--bg)); }
 .nb [data-leader-row]:not([data-leader-row=stable]) :is(th small,[data-after]) { color:var(--tone); }
 .nb [data-leaders] [data-others]:empty { display:none; }
+.nb [data-recall-summary], .nb [data-classification] > div { display:flex; flex-wrap:wrap;
+  align-items:center; gap:5px 10px; margin-bottom:6px; overflow-wrap:anywhere; }
+.nb [data-recall-summary] strong { font-variant-numeric:tabular-nums; }
+.nb [data-classification] { padding:12px; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.nb [data-classification] strong { font-size:16px; }
+.nb [data-accuracy] { padding:3px 8px; border-radius:12px; color:var(--accent); background:var(--tint); font-size:12px; }
+.nb .recall-floor { background:var(--soft); border-radius:8px; padding:7px 10px; margin:9px 0; font-size:13px; }
+.nb .recall-floor input { width:6em; padding:4px 7px; color:var(--ink); background:var(--bg); font:inherit;
+  border:1px solid var(--line); border-radius:6px; }
+.nb .recall-floor input:focus-visible { outline:2px solid var(--accent); }
+.nb .recall-floor output { font-weight:650; }
+.nb [data-classification] table { width:100%; table-layout:fixed; border-collapse:collapse; font-variant-numeric:tabular-nums; margin:8px 0; }
+.nb [data-classification] :is(th,td) { text-align:end; padding:6px 3px; vertical-align:top; }
+.nb [data-classification] th:first-child { width:34%; text-align:start; }
+.nb [data-classification] [scope=col] { color:var(--muted); font-size:12px; }
+.nb [data-recall] { border-top:1px solid var(--line); }
+.nb [data-recall] th small { font-weight:400; }
+.nb [data-recall] td small, .nb [data-recall=lower] [data-delta] { color:var(--red); font-weight:650; }
+.nb [data-recall=lower] { background:color-mix(in srgb,var(--red) 5%,var(--bg)); }
+.nb [data-recall=higher] [data-delta] { color:var(--green); font-weight:650; }
 .nb .native-data { padding:13px 15px; border-top:1px solid var(--line); background:var(--soft); overflow-wrap:anywhere; }
 .nb .native-data strong { font-size:16px; color:var(--accent); display:block; }
 .nb .native-data[data-native=changed] strong, .nb [data-trial=changed] { color:var(--red); }

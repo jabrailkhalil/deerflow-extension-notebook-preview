@@ -22,6 +22,7 @@ class Assets(BaseHTTPRequestHandler):
         elif self.path in [
             "/parse.mjs", "/index.mjs", "/theme.mjs", "/replay.mjs", "/workspace.mjs",
             "/audit.mjs", "/findings.mjs", "/chart.mjs", "/signals.mjs",
+            "/classification.mjs",
         ]:
             data = (DIST / self.path[1:]).read_bytes()
             mime = "text/javascript"
@@ -252,6 +253,29 @@ def check_replay(page):
     page.set_viewport_size(original)
 
 
+def check_classification(page):
+    examples = Path(__file__).resolve().parents[1] / ".github/scripts/reports"
+    first = (examples / "iris-first.ipynb").read_text(encoding="utf-8")
+    second = (examples / "iris-second.ipynb").read_bytes()
+    original = page.viewport_size
+    for locale, width, answer in [("en-US", 360, "Yes → No"), ("zh-CN", 1120, "是 → 否")]:
+        page.set_viewport_size({"width": width, "height": 720})
+        page.evaluate("([s,l]) => render(s, undefined, l)", [first, locale])
+        viewer = page.locator(".nb")
+        expect(viewer.locator("button[data-action=replay]")).to_be_visible()
+        viewer.locator("input[data-replay]").set_input_files({
+            "name": "iris.ipynb", "mimeType": "application/json", "buffer": second,
+        })
+        card = viewer.locator("[data-classification]")
+        expect(card.locator("[data-recall=lower] bdi")).to_have_text("versicolor")
+        card.locator("[data-recall-floor]").fill("0.85")
+        expect(card.locator("output")).to_have_text(answer)
+        assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        viewer.locator("[data-action=jump]").click()
+        expect(viewer.locator('section[data-cell="2"]')).to_be_focused()
+    page.set_viewport_size(original)
+
+
 def workspace_lifecycle(page):
     """Drop files, interrupt a read, and make sure no previous result comes back."""
     for locale in ("en-US", "zh-CN"):
@@ -379,6 +403,7 @@ def exercise(engine, origin, image, screen):
     check_long_notebook(page)
     check_navigation(page)
     check_replay(page)
+    check_classification(page)
     page.evaluate("""() => render(JSON.stringify({nbformat:4,cells:[
       {cell_type:'markdown',source:'<img src=https://invalid.example/x>'},
       {cell_type:'code',source:'window.ran=true',outputs:[{data:{'text/html':'<iframe src=https://invalid.example></iframe>'}}]}

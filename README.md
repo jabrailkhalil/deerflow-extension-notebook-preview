@@ -40,7 +40,7 @@ Use a trusted environment to generate the second file.
 ### Reading ordinary notebook outputs
 
 Open two executed notebooks with matching code and declared kernels. No setup
-inside either notebook is required. Replay looks for two kinds of evidence.
+inside either notebook is required. Replay looks for these kinds of evidence.
 
 - **Stored samples.** A single direct Plotly scatter or bar chart or a
   Vega-Lite chart with inline rows can expose its original data. Choose a
@@ -59,10 +59,21 @@ inside either notebook is required. Replay looks for two kinds of evidence.
   same output and line within the aligned code cell. It compares the printed
   decimals exactly, including scientific notation. They may already be
   rounded. A rule applies only to that measurement.
+- **Recall by class.** For example, two classifiers can both get 42 out of
+  45 examples right while recall for one class drops from 0.93 to 0.80.
+  Enter a floor such as 0.85 to see whether every printed recall meets it.
+  Replay compares a single complete scikit-learn classification report in
+  each matching cell's stdout. Labels, row order, positive integer supports
+  and decimal precision must match. A legacy `avg / total` line leaves
+  accuracy blank. Multiple reports in one cell remain raw output.
+  Each report supports 2–40 classes with 1–6 decimal places, up to 160
+  class rows per comparison. The threshold is inclusive and stays local.
+  Equal printed accuracy can result from rounding. Equal supports do not
+  establish that the examples or training procedures were the same.
 
 The browser never guesses a threshold from source code or a numerical
 conclusion from pixels. The summary download includes chart classifications
-and measurement counts only. There are limits of 16 charts, 4,096 samples
+and counts of measurements and class recall changes only. There are limits of 16 charts, 4,096 samples
 per chart, 16,000 samples overall, and 12 measurements per cell (64 total).
 Only the first 16 output positions in a cell are eligible and an incomplete
 cell preview can prevent pairing.

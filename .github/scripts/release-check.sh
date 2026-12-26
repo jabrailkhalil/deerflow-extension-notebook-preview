@@ -17,11 +17,12 @@ import zipfile
 
 wheel = Path(sys.argv[1])
 dist = distribution("deerflow-extension-notebook-preview")
-assert dist.version == "0.6.0.dev0"
+assert dist.version == "0.7.0.dev0"
 with zipfile.ZipFile(wheel) as archive:
     names = {p for p in archive.namelist() if p.startswith("deerflow_extension_notebook_preview/") and not p.endswith("/")}
     assert "deerflow_extension_notebook_preview/static/dist/replay.mjs" in names
     assert "deerflow_extension_notebook_preview/static/dist/workspace.mjs" in names
+    assert "deerflow_extension_notebook_preview/static/dist/classification.mjs" in names
     for name in sorted(names):
         installed = dist.locate_file(name).resolve()
         assert installed.is_relative_to(Path(sys.prefix).resolve()), installed

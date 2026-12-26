@@ -38,7 +38,7 @@ try {
   const local = new Set(["http://localhost:3000", "http://127.0.0.1:3000", "http://127.0.0.1:8001"]);
   // The workspace makes background requests. Block uploads and watch for notebook
   // names, payloads, and distinctive content even on unrelated routes.
-  const markers = /\.ipynb|orangutans|nbformat|replay-invalid-probe|iVBORw0KGgo|multipart\/form-data|application\/x-ipynb/i;
+  const markers = /\.ipynb|orangutans|versicolor|REPLAY_SEED|nbformat|replay-invalid-probe|iVBORw0KGgo|multipart\/form-data|application\/x-ipynb/i;
   const roots = [old, fresh, sample(13)].map(b => b.subarray(0, 24).toString("base64"));
   function hasFile(bytes) {
     if (!bytes) return false;
@@ -184,6 +184,53 @@ try {
   assert.equal(await changedLayout.locator("[data-leaders], [data-leader-summary]").count(), 0);
   await reset();
   console.log("Changed raster and changed bar layout controls passed.");
+
+  const reports = ["first", "second"].map(side =>
+    readFileSync(join(DEERFLOW_EXTENSION_SOURCE, ".github/scripts/reports", "iris-" + side + ".ipynb")));
+  assert.deepEqual(reports.map(b => createHash("sha256").update(b).digest("hex")), [
+    "6587b9b971e54079f44a366b3fd68769cc2547bbc2de3400303fd23ab7cb27b5",
+    "34ed5a99c809b2493dfac65389e5c33fd547995ffc24e032b0c5a194361cf9a0",
+  ]);
+  for (const reverse of [false,true]) {
+    await pick("first", "iris-first.ipynb", reports[0]);
+    await pick("second", "iris-second.ipynb", reports[1]);
+    if (reverse) await action("swap").click();
+    await compare.click();
+    const panel = workspace.locator('.comparison[data-replay-state="different"]');
+    await panel.waitFor({ timeout: 15000 });
+    const recall = panel.locator("[data-classification]");
+    assert.equal(await recall.locator("[data-accuracy]").textContent(), "Same printed accuracy · 0.93");
+    const lower = reverse ? "virginica" : "versicolor";
+    assert.equal(await panel.locator("[data-recall-summary] bdi").textContent(), lower);
+    assert.equal(await recall.locator("[data-recall=lower] bdi").textContent(), lower);
+    assert.deepEqual(await recall.locator("[data-delta]").allTextContents(),
+      reverse ? ["—", "+0.13", "−0.13"] : ["—", "−0.13", "+0.13"]);
+    const floor = recall.locator("[data-recall-floor]");
+    assert.equal(await floor.inputValue(),"");
+    await floor.fill("0.80");
+    assert.equal(await recall.locator("output").textContent(),"Yes → Yes");
+    await floor.fill("0.85");
+    assert.equal(await recall.locator("output").textContent(),reverse ? "No → Yes" : "Yes → No");
+    assert.equal(await recall.locator("td small").count(),1);
+    if (!reverse) {
+      for (const [name,size] of [["recall",desktop],["recall-mobile",{width:390,height:1100}]]) {
+        await page.setViewportSize(size);
+        await panel.evaluate(el => { el.scrollTop=0; });
+        assert(await recall.evaluate(el => {
+          const box = el.querySelector("table").getBoundingClientRect();
+          const card = el.getBoundingClientRect();
+          return box.left>=card.left-1 && box.right<=card.right+1 && el.scrollWidth<=el.clientWidth+1;
+        }), "Recall table clipped on " + name);
+        await shot(panel,name);
+      }
+      await page.setViewportSize(desktop);
+    }
+    await floor.fill("1.2");
+    assert.equal(await floor.getAttribute("aria-invalid"),"true");
+    assert.equal(await recall.locator("td small").count(),0);
+    await reset();
+  }
+  console.log("Iris paired report checks passed in both directions. Equal boundary, floor crossing and reset verified.");
 
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
