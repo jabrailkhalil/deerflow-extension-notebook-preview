@@ -57,14 +57,14 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     add(names, "span", t(" second.", " 作为第二项。"));
     if (link.warning) add(note, "div", t("sklearn warned that a class had no predicted samples. Precision is undefined for that class.",
       "sklearn 警告某类别没有预测样本，该类别的精确率未定义。"));
-    if (link.figure) add(note, "div", t("I checked the printed counts. The accompanying image was skipped.",
+    if (link.lesson) add(note, "div", t("I checked the intermediate calculations against the matrix.",
+      "已根据混淆矩阵核对中间计算。"));
+    if (link.crossTab) add(note, "div", t("The printed cross-tabulation matches the counts and row labels.",
+      "交叉表与打印计数和行标签一致。"));
+    if (link.figure || link.lesson==="heatmap") add(note, "div", t("I checked the printed counts. The accompanying image was skipped.",
       "已核对打印的计数，未分析附图。"));
     add(note, "div", cells.map(([n, run]) => cell(n) +
       (run == null ? "" : t(" (execution "+run+")", "（执行序号 "+run+"）"))).join(" → "));
-    if(cells.length>1 && cells.some(([,run])=>run==null)){
-      add(note,"div",t("Execution counts are missing. Check the original run order.",
-        "缺少执行序号，请核实原始运行顺序。"));
-    }
     const source = add(note, "details");
     add(source, "summary", t("View saved code", "查看已保存的代码"));
     const excerpts = add(source, "div");
@@ -161,8 +161,19 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     const answer = add(manual, "div");
     answer.dataset.manualResult = "";
     answer.setAttribute("aria-live","polite");
+    const warnings={
+      missing:t("Missing execution numbers. Check whether these cells ran together.", "缺少执行序号，请核实这两个单元格是否在同一轮中执行。"),
+      reused:t("Repeated execution numbers. Check for separate runs.", "执行序号重复，请核实是否来自不同轮次。"),
+      gap:t("The execution sequence skips or reverses a step.", "执行序号有间隔或顺序颠倒。"),
+      invalid:t("Invalid execution numbers. Check the original run.", "执行序号无效，请核对原始运行记录。")
+    };
     for(const item of suggested) {
-      button(links,"show-candidate",t("Inspect cells ","查看单元格 ")+[...new Set([item.matrixCell,item.reportCell])].join(" + "),()=>{
+      const row=add(links,"div");
+      if(item.orderIssue){
+        const note=add(row,"p",warnings[item.orderIssue]);
+        note.dataset.orderIssue=item.orderIssue;
+      }
+      button(row,"show-candidate",t("Inspect cells ","查看单元格 ")+[...new Set([item.matrixCell,item.reportCell])].join(" + "),()=>{
         menus[0].value=String(matrices.findIndex(m=>m.cell===item.matrixCell));
         menus[1].value=String(reports.findIndex(r=>r.cell===item.reportCell));
         menus.forEach(menu=>menu.onchange());

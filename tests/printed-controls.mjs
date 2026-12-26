@@ -117,7 +117,6 @@ export function cases() {
   add("comments-crlf", "match",
     code(["# matrix\r\n", "print ( confusion_matrix ( truth , estimate ) ) # note"], m.replaceAll("\n", "\r\n")),
     code("print(classification_report(truth,estimate))", r.replaceAll("\n", "\r\n")));
-  add("saved-no-counters", "match", {...M, execution_count: null}, {...R, execution_count: null});
   add("text-array", "match", matrixCell([m.slice(0, 3), m.slice(3)]), reportCell([r.slice(0, 8), r.slice(8)]));
   add("split-stdout", "match", code(matrixCall, m.slice(0, 4), m.slice(4)),
     code(reportCall, r.slice(0, 11), r.slice(11, 48), r.slice(48)));
@@ -127,6 +126,7 @@ export function cases() {
   add("two-calls-split", "match", code(calls, m + r.slice(0, 12), r.slice(12)));
 
   // Valid saved numbers without a safe association must not trigger warnings.
+  add("saved-no-counters", "no-auto", {...M, execution_count: null}, {...R, execution_count: null});
   for (const [id, src] of [
     ["different-name", reportCall.replace("pred", "pred2")],
     ["reversed-arguments", reportCall.replace("y_test, pred", "pred, y_test")],

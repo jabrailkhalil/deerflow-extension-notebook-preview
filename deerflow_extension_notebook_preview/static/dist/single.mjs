@@ -1,6 +1,7 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
+import {metricPath} from "./metric-path.mjs";
 import { readClassificationReport } from "./classification.mjs";
-import {horizon, definitions, displays, caption, trackImports, warningText, beforePlot, imported} from "./trace.mjs";
+import {horizon, definitions, displays, caption, trackImports, warningText, beforePlot, beforeCrossTab, imported} from "./trace.mjs";
 
 const cap = 8 * 1024 * 1024;
 function join(parts, max) {
@@ -161,7 +162,7 @@ function collect(cell,index,out,budget,history,source,scope){
   if(items.length>2048){limited();return;}
   let plain=true,raw="",chunks=[],newlines=0,failed=false;
   const found=[],trace=[];
-  let warning=false,figure=false;
+  let warning=false,figure,crossTab;
   const expression=Number.isSafeInteger(cell.execution_count) && cell.execution_count>0 &&
     items.length===1 && items[0]?.output_type==="execute_result" &&
     items[0].execution_count===cell.execution_count && Object.keys(items[0].data??{}).length===1;
@@ -207,8 +208,9 @@ function collect(cell,index,out,budget,history,source,scope){
         warning=true;continue;
       }
       if(plain && j===items.length-1 && raw){
-        const prefix=beforePlot(source,item,join);
-        if(prefix){source=prefix;figure=true;continue;}
+        figure=beforePlot(source,item,join);
+        crossTab=beforeCrossTab(source,item,join,cell.execution_count);
+        if(figure || crossTab){source=(figure || crossTab).prefix;continue;}
       }
       plain=false;
       if(item?.output_type==="stream" && item.name==="stderr")continue;
@@ -232,10 +234,20 @@ function collect(cell,index,out,budget,history,source,scope){
     const plan=displays(source,trace,expression,history,index,cell.execution_count);
     if(plan && (!warning || plan.records.some(r=>!r.block.matrix)) &&
        (!figure || plan.records.some(r=>r.block.matrix))){
-      for(const row of plan.records)Object.assign(row,{order:cell.execution_count,warning,figure});
+      if(figure?.variable || crossTab){
+        const [row]=plan.records;
+        if(plan.records.length!==1 || !row.block.matrix)return;
+        if(figure?.variable && (plan.write!==figure.variable ||
+            (row.model && figure.model && row.model!==figure.model)))return;
+        if(crossTab && (row.args!==crossTab.args || crossTab.table.length!==row.block.n ||
+           !crossTab.table.every((values,i)=>values.every((v,j)=>Number(v)===row.block.matrix[i][j]))))return;
+        row.labels=(figure || crossTab).labels;
+        row.model??=figure?.model;
+      }
+      for(const row of plan.records)Object.assign(row,{order:cell.execution_count,warning,figure:!!figure,crossTab:!!crossTab});
       for(const row of plan.records)row.proven=imported(row,scope);
       if(plan.defs)for(const value of plan.defs.values())value.proven=imported(value,scope);
-      plan.terminal=figure;
+      plan.terminal=!!(figure || crossTab);
       return plan;
     }
   }
@@ -266,26 +278,29 @@ export function review(book) {
     if(cell?.cell_type==="code" && n!=null)frequencies.set(n,(frequencies.get(n)||0)+1);
   }
   const imports=new Map();
-  let recent=[];
-  function pair(a,b){
+  let recent=[],previous;
+  function pair(a,b,lesson){
     if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix ||
        (a.model && b.model && a.model!==b.model))return;
     if(a.api!==b.api && (!a.proven || !b.proven))return;
     const operands=a.args.split(",");
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
+    const labels=a.labels || b.labels;
+    if(labels && (labels.length!==r.n || !labels.every((v,i)=>v===r.rows[i].label)))return;
     const distance=Math.abs(m.cell-r.cell);
     const start=Math.min(a.from?.cell??a.block.cell,b.from?.cell??b.block.cell);
-    const steps=recent.filter(s=>s.index>=start);
+    const steps=lesson?.steps ?? recent.filter(s=>s.index>=start);
     if(distance && (steps[0]?.index!==start || b.block.cell-start>horizon))return;
     // The preparation of the first call may create its prediction vector.
     // No later step (even before the first print) may replace an operand.
     if(steps.some(x=>(x.args && x.args!==a.args) ||
        (x.index!==start && x.writes.some(k=>operands.includes(k)))))return;
+    if(new Set([a.model,b.model,...steps.map(s=>s.model)].filter(Boolean)).size>1)return;
     const run=[...steps.map(x=>x.order),b.order];
-    const valid=n=>n==null || (Number.isSafeInteger(n) && n>0);
-    const legacy=distance===1 && !a.from && !b.from && run.every(n=>n===null);
-    const stale=run.some(n=>!valid(n)) || (distance>0 && !legacy &&
-      run.some((n,i)=>n==null || frequencies.get(n)!==1 || n!==run[0]+i));
+    const stale=run.some(n=>n!=null && (!Number.isSafeInteger(n) || n<=0)) ? "invalid" :
+      !distance ? null : run.some(n=>n==null) ? "missing" :
+      run.some(n=>frequencies.get(n)!==1) ? "reused" :
+      run.some((n,i)=>n!==run[0]+i) ? "gap" : null;
     const [actual,predicted]=operands;
     const link={actual,predicted,via:distance===0?"same":distance===1?"adjacent":"bridge",
       skipped:Math.max(0,distance-1),matrixRun:(a.block.matrix ? a.order:b.order)??null,
@@ -293,8 +308,10 @@ export function review(book) {
     if(a.from && b.from===a.from)link.producer=a.from;
     if(a.from || b.from)link.origins=[...new Set([a.from,b.from].filter(Boolean))];
     if(steps.length>1)link.steps=steps.filter(s=>s.index!==a.block.cell).map(s=>({cell:s.index,run:s.order}));
+    if(lesson)link.lesson=lesson.method;
     if(a.warning || b.warning)link.warning=true;
     if(a.figure || b.figure)link.figure=true;
+    if(a.crossTab || b.crossTab)link.crossTab=true;
     candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
@@ -310,15 +327,28 @@ export function review(book) {
     const plan=code && collect(cell,i+1,out,budget,recent,source,imports);
     if(out.limited)break;
     if(!plan || plan.records.length===2){
+      if(plan || out.matrices.at(-1)?.cell===i+1 || out.reports.at(-1)?.cell===i+1)previous=undefined;
       recent=[];
       if(plan)pair(...plan.records);
       continue;
     }
     if(plan.prepared)recent=[];
     const row=plan.records[0];
-    if(row)for(const step of recent)if(step.row)pair(step.row,row);
+    if(row){
+      for(const step of recent)if(step.row)pair(step.row,row);
+      // A lesson may contain formula cells that end the ordinary trace.
+      // Reconstruct the entire interval, keeping the same ambiguity and
+      // execution checks as every other candidate. Never jump a table.
+      const simple=!row.from && !plan.prepared && !plan.terminal && !row.warning;
+      if(simple && previous && i+1-previous.block.cell<=horizon &&
+         !recent.some(s=>s.row===previous)){
+        const lesson=metricPath(book.cells,previous,row);
+        if(lesson)pair(previous,row,lesson);
+      }
+      previous=simple && row.block.matrix ? row : undefined;
+    }
     if(plan.terminal){recent=[];continue;}
-    recent.push({index:i+1,row,order,args:plan.scoreArgs,writes:plan.writes,defs:plan.defs});
+    recent.push({index:i+1,row,order,args:plan.scoreArgs,model:plan.model,writes:plan.writes,defs:plan.defs});
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};
@@ -328,7 +358,8 @@ export function review(book) {
     if(used.get(m.cell)>1 || used.get(r.cell)>1) continue;
     const result=compare(m,r);
     if(result){
-      if(stale || !python || (link.warning && !result.undefinedPrecision))out.suggested.push(result);
+      if(stale)out.suggested.push({...result,orderIssue:stale});
+      else if(!python || (link.warning && !result.undefinedPrecision))out.suggested.push(result);
       else out.checked.push({...result,link});
     }
   }

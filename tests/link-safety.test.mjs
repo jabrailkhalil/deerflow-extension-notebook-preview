@@ -132,10 +132,10 @@ scenario("keywords in prediction preparation", (m, r) =>
 scenario("keyword as a class name source", m => [m, metric("y_test, pred, target_names=class.classes_")]);
 scenario("nonbreaking space as Python syntax", m => [m, metric("y_test,\u00a0pred")]);
 
-test("a missing execution count cannot stand in for an explicit null", () => {
+test("neither null nor omitted execution counts establish the order of adjacent cells", () => {
   const book = structuredClone(plain);
   book.cells[0].execution_count = book.cells[1].execution_count = null;
-  assert.equal(review(book).checked.length, 1);
+  assert.deepEqual(review(book).checked, []);
   delete book.cells[0].execution_count;
   assert.deepEqual(review(book).checked, []);
   delete book.cells[1].execution_count;

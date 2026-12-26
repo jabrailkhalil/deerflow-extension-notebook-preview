@@ -16,7 +16,10 @@ function lookup(name,history){
 // calls, direct aliases of known results and exact metric imports are inert.
 export function definitions(source,history,index,run,scope){
   const lines=statements(source);
-  if(!lines?.length || lines.length>16)return;
+  if(!lines || lines.length>16)return;
+  // A numbered, comment-only code cell is a real execution step. It
+  // has no bindings but still participates in every order check.
+  if(!lines.length && !source.trim().startsWith("#"))return;
   const defs=new Map(),from={cell:index,run};
   let scoreArgs;
   const reads=new Set();
@@ -53,21 +56,28 @@ export function definitions(source,history,index,run,scope){
 export function displays(source,trace,expression,history,index,run){
   const lines=statements(source);
   const ref=lines?.length===1 && (expression ? /^(\w+)$/.exec(lines[0]) :
-    /^print\s*\(\s*(?:(['"])([A-Za-z0-9 _-]{1,48}:?)\1\s*,\s*)?(\w+)\s*\)$/.exec(lines[0]));
+    /^print\s*\(\s*(?:(['"])([A-Za-z0-9 _-]{1,48}(?:>|:)? *(?:\\n){0,2})\1\s*,\s*)?(\w+)\s*\)$/.exec(lines[0]));
   const name=ref && (expression ? ref[1] : ref[3]);
   const saved=name && lookup(name,history);
   if(saved){
-    const block=trace[0],prefix=expression ? "" : ref[2] || "";
-    if(trace.length!==1)return;
+    const prefix=expression ? "" : ref[2] || "";
+    const block=trace.at(-1);
     if(saved.stat){
+      if(trace.length!==1 || prefix.includes("\\"))return;
       if(typeof block!=="string" || (prefix && !block.startsWith(prefix+" ")))return;
-      const label=prefix.toLowerCase().replace(/(?:[ _]score)?:?$/,"");
+      const label=prefix.trimEnd().toLowerCase().replace(/ *(?:--?>|:)$/,"").replace(/[ _]score$/,"");
       if(label && label!=="score" && label!==saved.stat)return;
       const v=block.slice(prefix.length).trim();
       if(!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(v) || !(Number(v)<=1))return;
       return {records:[],scoreArgs:saved.args,writes:[]};
     }
-    if(prefix || !matches(saved,block) || expression!==block.raw.startsWith("array("))return;
+    if(prefix){
+      if(!prefix.endsWith("\\n") || trace.length!==2)return;
+      const title=prefix.replace(/(?:\\n)+$/,"").trim();
+      const topic=title.replace(/ *(?:--?>|:)$/,"").toLowerCase();
+      if(trace[0]!==title || topic!==(saved.matrix?"confusion matrix":"classification report"))return;
+    }else if(trace.length!==1)return;
+    if(!matches(saved,block) || expression!==block.raw.startsWith("array("))return;
     return {records:[{block,args:saved.args,api:saved.api,from:saved.from,proven:saved.proven}],writes:[]};
   }
   const plan=describe(source,trace,expression);
@@ -156,10 +166,51 @@ export function warningText(text){
   const lines=text.replaceAll("\r\n","\n").trimEnd().split("\n");
   if(lines.length%2 || lines.length>12)return false;
   for(let i=0;i<lines.length;i+=2){
+    if(/^(?:[\w. :/\\-]{0,512}[\\/])?sklearn[\\/]metrics[\\/]classification\.py:\d{1,6}: UndefinedMetricWarning: Precision and F-score are ill-defined and being set to 0\.0 in labels with no predicted samples\.$/.test(lines[i]) &&
+      lines[i+1]==="  'precision', 'predicted', average, warn_for)")continue;
     if(!/^(?:[\w. :/\\-]{0,512}[\\/])?sklearn[\\/]metrics[\\/]_classification\.py:\d{1,6}: UndefinedMetricWarning: Precision (?:and F-score are|is) ill-defined and being set to 0\.0 in labels with no predicted samples\. Use \x60zero_division\x60 parameter to control this behavior\.$/.test(lines[i]) ||
       !/^  _warn_prf\(average, modifier, (?:msg_start|f"\{metric\.capitalize\(\)\} is"), len\(result\)\)$/.test(lines[i+1]))return false;
   }
   return true;
+}
+
+// A trailing pandas result can confirm a *printed* matrix, never stand in
+// for it. Check the operands, execution number, row and column names and
+// every entry of the plain-text view. Ignore the HTML representation.
+export function beforeCrossTab(source,item,join,run){
+  if(item?.output_type!=="execute_result" || !Number.isSafeInteger(run) ||
+     run<1 || item.execution_count!==run || !item.data ||
+     Object.keys(item.data).some(k=>k!=="text/plain" && k!=="text/html"))return;
+  const lines=statements(source);
+  const tab=lines && /^pd\.crosstab\(\s*(\w+)\s*,\s*(\w+)\s*\)$/.exec(lines.at(-1));
+  if(!tab)return;
+  const raw=join(item.data["text/plain"],16384);
+  if(!raw || !/^[a-z0-9_ .\r\n-]+$/.test(raw))return;
+  const table=raw.trim().split(/\r?\n/).map(x=>x.trim().split(/ +/));
+  const [col,...labels]=table.shift();
+  if(col!=="col_0" || labels.length<2 || labels.length>40 || new Set(labels).size!==labels.length ||
+     labels.some(x=>!/^-?\d{1,12}(?:\.\d{1,6})?$/.test(x)) ||
+     table.shift()?.join("")!=="row_0" || table.length!==labels.length)return;
+  if(!table.every((r,i)=>r.shift()===labels[i] && r.length===labels.length &&
+    r.every(v=>/^(?:0|[1-9]\d{0,7})$/.test(v))))return;
+  return {prefix:lines.slice(0,-1).join("\n"),args:tab[1]+","+tab[2],labels,table};
+}
+
+function labeledPlot(source){
+  const lines=statements(source);
+  if(!lines || lines.at(-1)!=="plt.show()")return;
+  lines.pop();
+  let model;
+  if(lines.at(-1)?.startsWith("plt.title(")){
+    const title=/^plt\.title\((['"])(?:(svm|logistic regression|random forest|decision tree|knn|naive bayes) )?confusion matrix\1\)$/i.exec(lines.pop());
+    if(!title)return;
+    model=title[2]?.toLowerCase();
+  }
+  const plot=/^ConfusionMatrixDisplay\(\s*confusion_matrix\s*=\s*(\w+)\s*,\s*display_labels\s*=\s*\[([^\]]+)\]\s*\)\.plot\(\)$/.exec(lines.pop());
+  if(!plot || !variable(plot[1]) || !lines.some(s=>metricImport(s) && /\bConfusionMatrixDisplay\b/.test(s)))return;
+  const labels=plot[2].split(",").map(x=>x.trim());
+  if(labels.length>40 || !labels.every(s=>/^(['"])[A-Za-z0-9 _.-]{1,96}\1$/.test(s)))return;
+  return {prefix:lines.join("\n"),labels:labels.map(s=>s.slice(1,-1)),variable:plot[1],model};
 }
 
 // A saved PNG after the printed table is never used as evidence. Require
@@ -170,6 +221,7 @@ export function beforePlot(source,item,join){
      !/^<Figure size \d{1,5}x\d{1,5} with [1-9]\d? Axes>$/.test(join(data["text/plain"],128)))return;
   const png=join(data["image/png"],1048576);
   if(!png || !/^iVBORw0KGgo[A-Za-z0-9+/\r\n]+={0,2}\s*$/.test(png))return;
+  if(source.includes('ConfusionMatrixDisplay('))return labeledPlot(source);
   const lines=source.replaceAll("\r\n","\n").split("\n").filter(x=>x.trim()).map(x=>x.trimEnd());
   const start=lines.findIndex(x=>/^plt\.(?:figure|imshow)\(/.test(x));
   if(start<2 || lines.at(-1)!=="plt.show()")return;
@@ -194,5 +246,18 @@ export function beforePlot(source,item,join){
     if(!loop(s,lines[i+1],lines[i+2]))return;
     i+=2;
   }
-  return prefix;
+  return {prefix};
+}
+
+// Python's default float print is shortest-roundtrip. An explicit fixed
+// precision uses nearest-even on exact halfway values of the binary float.
+export function printed(value,digits) {
+  if(!digits)return Number.isInteger(value) ? value.toFixed(1) :
+    value<1e-4 ? value.toExponential().replace(/e-(\d)$/,"e-0$1") : String(value);
+  const d=Number(digits), scale=10**d;
+  if(value*2**(d+1)%2===1) {
+    const lower=Math.floor(value*scale);
+    value=(lower+lower%2)/scale;
+  }
+  return value.toFixed(d);
 }

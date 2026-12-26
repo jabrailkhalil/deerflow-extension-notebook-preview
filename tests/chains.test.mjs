@@ -53,7 +53,7 @@ function scenario(name, build, expected) {
   });
 }
 
-scenario("legacy adjacent explicit nulls", (m, r) => [run(m, null), run(r, null)], [1, 2]);
+scenario("adjacent explicit nulls leave the order unknown", (m, r) => [run(m, null), run(r, null)]);
 scenario("seven steps across imports, headings and logs", (m, r) => [m, ...steps(6), r], [1, 8]);
 scenario("reverse order over twelve steps", (m, r) => [r, ...steps(11), m], [13, 1]);
 scenario("score assigned then printed", (m, r) => [m, score, printScore, r], [1, 4]);

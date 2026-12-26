@@ -452,6 +452,34 @@ try {
   }
   console.log("Delayed matrix source and reassignment controls passed.");
 
+  // The reader can inspect both saved tables before choosing to compare them.
+  // Adjacent cells with two null counters provide no execution order.
+  {
+    await pick("first", "missing-order.ipynb", Buffer.from(JSON.stringify({
+      nbformat:4, nbformat_minor:4, metadata:{language_info:{name:"python"}},
+      cells:[code(matrixSource, inconsistent, null), code(reportSource, report, null)],
+    })));
+    await single.click();
+    const panel = workspace.locator('[data-single-review="ready"]');
+    await panel.waitFor({timeout:15000});
+    assert.equal(await panel.locator("[data-single-pair], [data-auto-link]").count(), 0);
+    assert(await panel.locator("[data-order-issue=missing]").isVisible());
+    assert(await checkSelected.isDisabled());
+    await action("show-candidate").click();
+    assert.deepEqual(await panel.locator(".nr-pickers pre:visible").allTextContents(),
+      [matrixSource, inconsistent.trim(), reportSource, report.trim()]);
+    assert.equal(await panel.locator("[data-single-pair], [data-auto-link]").count(), 0);
+    assert(await checkSelected.isEnabled());
+    await checkSelected.click();
+    const card = panel.locator("[data-manual-result] [data-single-pair=conflict]");
+    assert.deepEqual(await card.locator("small").allTextContents(), ["Matrix · Cell 1", "Report accuracy · Cell 2"]);
+    assert.equal(await panel.locator("[data-auto-link]").count(), 0);
+    await card.scrollIntoViewIfNeeded();
+    await shot(panel, "missing-order");
+    await reset();
+  }
+  console.log("Missing execution numbers require an explicit comparison.");
+
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
     cell.outputs = [];

@@ -40,8 +40,19 @@ sklearn metric imports, scalar scores and tables for independent predictions.
 Replay preserves a recognized undefined-precision warning on a partial
 check and can skip a terminal PNG plot after printed counts. It never uses
 the image as data. An assignment to either input breaks the link.
-Cross-cell links need consecutive, unique positive execution counts. For
-legacy adjacent direct calls only, two explicit null counts are also accepted.
+Cross-cell links need consecutive, unique positive execution counts, even
+when the calls are adjacent. Missing, invalid, repeated or discontinuous
+numbers require reader confirmation.
+
+For binary classes 0 and 1 Replay also recognizes a limited set of metric
+walkthroughs. It checks the source of each intermediate step, the operands
+and the saved scalar values against the matrix. It can follow a sequence of
+precision, recall and F1 calculations or an unpacking of the four counts.
+Raw formula text and metric explanations are inert. The optional heatmap
+is never decoded. A trailing cross-tabulation is checked as plain text only.
+These checks do not establish which class should be positive or whether the
+author supplied ground truth first.
+
 A new prediction, an unexplained output, an unsupported statement or a
 competing link stops automatic pairing. The UI shows the calls and their
 saved run numbers. This is static evidence. Edited outputs and changes in
