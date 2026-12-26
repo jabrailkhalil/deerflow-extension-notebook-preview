@@ -4,6 +4,90 @@ Open a saved Jupyter notebook in the artifact panel to see a plot with the cell 
 
 The extension uses the [artifactPreviews contract](https://github.com/bytedance/deer-flow/blob/14d1fb83fb27d34f9afd253c0b1518f0229fd528/frontend/src/core/extensions/contracts.ts) and uses the installed extension's assets. Serve the assets from the UI origin so the browser can start the module worker. The extension requests no tools or backend routes.
 
+## Review a notebook
+
+Open the outline to jump to a cell. On wide panels it opens alongside the
+notebook. On narrow panels use the outline button in the toolbar.
+The filters change only the outline, leaving surrounding code in place.
+
+- **Errors** lists cells with a saved Jupyter error, including errors beyond the
+  output limit. The arrows cycle through those cells. Text on stderr alone
+  does not count as an error.
+- **Limited** lists cells with shortened or omitted content. A cell can appear
+  in both filters. The summary and outline cover only the first 200 cells.
+- **In [n]** shows the saved execution count. It does not prove that the output
+  is current or that the notebook ran from top to bottom.
+
+## Notebook Replay
+
+Open an artifact and choose **Replay** to select a second, already executed
+`.ipynb` from disk. The browser compares the original artifact bytes with
+the selected file in a worker. It neither uploads the second file nor starts
+a kernel. Choose a cell number to return to the original notebook.
+
+The raw comparison requires the same code in the same order. It ignores
+Markdown and output metadata. Changed PNG bytes alone may reflect plotting libraries
+or fonts. An execution error or missing evidence is shown separately.
+Two matching files do not establish that either came from a clean run.
+Use a trusted environment to generate the second file.
+
+### Reading ordinary notebook outputs
+
+Open two executed notebooks with matching code and declared kernels. No setup
+inside either notebook is required. Replay looks for two kinds of evidence.
+
+- **Stored samples.** A single direct Plotly scatter or bar chart or a
+  Vega-Lite chart with inline rows can expose its original data. Choose a
+  series, compare its largest sampled value and all tied keys, then expand
+  the value table. The chart is redrawn from those samples. A PNG fallback
+  may be stale. Changes in axes, labels, order or adjacent outputs can
+  require review. Transforms and external datasets are never evaluated.
+- **Printed measurements.** Select a labelled number such as `MAE: 313.00 g`
+  and set your own inequality. Replay pairs a unique label and unit at the
+  same output and line within the aligned code cell. It compares the printed
+  decimals exactly, including scientific notation. They may already be
+  rounded. A rule applies only to that measurement.
+
+The browser never guesses a threshold from source code or a numerical
+conclusion from pixels. The summary download includes chart classifications
+and measurement counts only. There are limits of 16 charts, 4,096 samples
+per chart, 16,000 samples overall, and 12 measurements per cell (64 total).
+Only the first 16 output positions in a cell are eligible and an incomplete
+cell preview can prevent pairing.
+
+### Plot evidence (experimental)
+
+The worker checks a separate optional record on each PNG output, even when
+the image bytes match. Put these eight keys in `output.metadata.replay_v1`.
+
+| Key | Meaning |
+|---|---|
+| `png` | Lowercase SHA-256 of the decoded PNG |
+| `data` | Same digest format, over an ordered representation of the plotted series |
+| `axes` | Digest of scales, direction, labels, units, series mapping and other meaningful encodings |
+| `rule`, `metric` | Stable, nonempty labels up to 160 UTF-16 units each |
+| `op` | One of `<`, `<=`, `>`, `>=` |
+| `value`, `threshold` | Finite numbers in the same units, before display rounding |
+
+Use the same canonical serialization in both runs. Include colors in the
+semantic record if they encode categories. Each cell needs exactly one
+visible plot at the same output position. For comparable records, Replay
+recomputes the decision, distinguishes data drift from presentation-only
+changes, and shows the exact interval of thresholds that would separate
+the measurements. Trying a threshold does not edit the file or verdict.
+
+Choose **Compare overlay** to slide between saved and local plots in the
+same frame. The browser fits each image without changing its aspect ratio.
+The overlay is a visual aid. It does not align coordinate systems or
+contribute to the decision.
+
+Changed axes or rules require review. Missing, malformed, or stale records
+cannot justify a verdict. Verification needs Web Crypto in a secure context.
+The PNG check detects an accidental mismatch. It cannot authenticate the
+producer, verify the supplied measurements or detect a misleading encoding
+omitted by the producer. A verdict applies only to the stated question,
+never to all possible interpretations of a chart.
+
 ## Host compatibility
 
 DeerFlow **2.2.0 cannot preview notebooks**. Its Gateway can load the package,
@@ -42,9 +126,10 @@ The host supplies the complete file. The viewer rejects files over 8 MiB before 
 - Up to 20,000 UTF-16 code units per text block and 240,000 total.
 - Up to 2 MiB per PNG, 4 MiB total, 4,096 pixels per side and 12 million pixels in total.
 
-A notice indicates omitted or shortened content. The note under each cell
-counts only the outputs skipped because of an output limit. The viewer checks
-their types until it finds an error and flags it without showing its contents.
+A single banner groups cells whose outputs were skipped entirely at the
+notebook limit. Partly shown cells and cells with a skipped error keep their
+own notes. The viewer checks skipped output types until it finds an error,
+without displaying its details.
 When a plot exceeds a limit the viewer tries its plain-text representation.
 
 ## Test the installed package
@@ -56,7 +141,7 @@ uv build --wheel
 uv pip install /path/to/deer-flow/backend/packages/extension-api dist/*.whl playwright
 python -m playwright install chromium
 python tests/test_registration.py -v
-node --test tests/parse.test.mjs
+node --test tests/*.test.mjs
 python tests/browser.py /path/to/plot.png --screen preview.png
 ```
 
