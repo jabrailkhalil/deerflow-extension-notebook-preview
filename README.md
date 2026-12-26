@@ -146,3 +146,5 @@ python tests/browser.py /path/to/plot.png --screen preview.png
 ```
 
 The browser test serves the installed modules on loopback and supplies a test artifact context. It checks which cell owns the plot, cancellation, inert content, and malformed or oversized files. A live Gateway and frontend are still needed to verify integration in a deployment.
+
+This test branch checks Notebook Replay in Chromium without publishing.
