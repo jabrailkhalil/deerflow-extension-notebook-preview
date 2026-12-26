@@ -38,7 +38,7 @@ function scenario(name, build, pair) {
     for (const conflict of [false, true]) {
       const m = code(matrix.source, conflict ? stdout("[[7 3]\n [2 3]]\n") : matrix.outputs[0]);
       const r = code(report.source, report.outputs[0]);
-      const result = review(notebook(build(m, r)));
+      const result = review(notebook(build(m, r, conflict)));
       const variant = conflict ? "conflicting scores" : "matching scores";
       assert.ok(result.matrices.length && result.reports.length, "missing saved tables for " + variant);
       const links = result.checked.map(({matrixCell, reportCell, conflict}) =>
@@ -140,4 +140,68 @@ test("a missing execution count cannot stand in for an explicit null", () => {
   assert.deepEqual(review(book).checked, []);
   delete book.cells[1].execution_count;
   assert.deepEqual(review(book).checked, []);
+});
+
+const bareMatrix = "confusion_matrix(y_test, pred)";
+const arrayResult = (conflict, count = 1) => resultAt(conflict
+  ? "array([[7, 3],\n       [2, 3]])"
+  : "array([[8, 2],\n       [1, 4]])", count);
+scenario("bare matrix with its result", (_, r, bad) =>
+  [code(bareMatrix, arrayResult(bad)), r], [1, 2]);
+scenario("bare matrix after a report and heading", (_, r, bad) =>
+  [r, heading, code(bareMatrix, arrayResult(bad, 2))], [3, 1]);
+scenario("bare matrix with mixed MIME", (_, r, bad) => {
+  const out = arrayResult(bad);
+  out.data["text/html"] = "<table></table>";
+  return [code(bareMatrix, out), r];
+});
+scenario("printed matrix with an expression result", (m, r, bad) =>
+  [code(m.source, arrayResult(bad)), r]);
+scenario("bare matrix with stale result count", (_, r, bad) =>
+  [code(bareMatrix, arrayResult(bad, 9)), r]);
+scenario("bare matrix with only stdout", (m, r) => [{...m, source: bareMatrix}, r]);
+
+// The evidence belongs to the two print cells, not the assignment cell.
+const definitions = "cm = confusion_matrix(y_test, pred)\ncr = classification_report(y_test, pred)";
+const showMatrix = m => ({...m, source: "print(cm)"});
+const showReport = r => ({...r, source: "print(cr)"});
+scenario("tables assigned together then printed", (m, r) =>
+  [code(definitions), showMatrix(m), showReport(r)], [2, 3]);
+scenario("import and assignments then reversed prints", (m, r) => [
+  code("from sklearn.metrics import confusion_matrix, classification_report\n" + definitions),
+  showReport(r), showMatrix(m)
+], [3, 2]);
+scenario("assignments re-executed after prints", (m, r) =>
+  [{...code(definitions), execution_count: 4}, showMatrix(m), showReport(r)]);
+scenario("gap between prints of assigned tables", (m, r) =>
+  [code(definitions), showMatrix(m), {...showReport(r), execution_count: 4}]);
+scenario("assigned matrix overwritten", (m, r) =>
+  [code(definitions + "\ncm = other_cm"), showMatrix(m), showReport(r)]);
+scenario("unrelated code before second print", (m, r) =>
+  [code(definitions), showMatrix(m), code("evaluate()"), showReport(r)]);
+scenario("assignments use different predictions", (m, r) =>
+  [code(definitions.replace("classification_report(y_test, pred)", "classification_report(y_test, pred_b)")),
+    showMatrix(m), showReport(r)]);
+scenario("another saved report printed", (m, r) =>
+  [code(definitions), showMatrix(m), {...r, source: "print(previous_report)"}]);
+
+scenario("qualified metric calls", (m,r) => [
+  {...m, source:"print(metrics.confusion_matrix(y_test, pred))"},
+  {...r, source:"print(metrics.classification_report(y_test, pred))"}
+], [1,2]);
+scenario("inconsistent metric namespaces", (m,r) => [
+  {...m, source:"print(other.confusion_matrix(y_test, pred))"}, r
+]);
+scenario("different qualified sources", (m,r) => [
+  {...m, source:"print(skmetrics.confusion_matrix(y_test, pred))"}, r
+]);
+const prepare="model = SVC(kernel='linear', random_state=42)\nmodel.fit(x, y)\npred = model.predict(x_test)\n";
+scenario("trained before both outputs", (m,r) => [{...m, source:prepare+m.source}, r], [1,2]);
+scenario("trained between outputs", (m,r) => [m, {...r, source:prepare+r.source}]);
+scenario("callback in constructor", (m,r) => [
+  {...m, source:prepare.replace("42", "retrain()")+m.source}, r
+]);
+test("the stored result link also identifies the cell containing the calls", () => {
+  const b=notebook([code(definitions), code("print(cm)",matrix.outputs[0]), code("print(cr)",report.outputs[0])]);
+  assert.deepEqual(review(b).checked[0].link.producer,{cell:1,run:1});
 });

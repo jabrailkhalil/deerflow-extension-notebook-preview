@@ -28,7 +28,11 @@ assignment does not establish that the predictions came from the same run.
 
 Replay connects printed tables by matching both variable names in order,
 before checking any numbers. It follows simple Python calls, locally printed
-assignments and a small set of display options. It can cross up to five
+assignments and a small set of display options. A bare confusion matrix
+must have one plain NumPy result with the same execution counter. A cell
+that assigns both results can also be followed by two distinct print cells
+in either order. The source view then includes all three cells.
+It can cross up to five
 intervening cells containing ordinary metric headings or scalar scores.
 Cross-cell links need consecutive, unique positive execution counts. For
 legacy adjacent cells only, two explicit null counts are also accepted.

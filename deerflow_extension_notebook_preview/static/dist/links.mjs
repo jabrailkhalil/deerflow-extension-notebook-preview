@@ -2,12 +2,12 @@
 // positions, never to the values of the metrics. Do not execute input code.
 const keywords = new Set(("False None True and as assert async await break class continue " +
   "def del elif else except finally for from global if import in is lambda nonlocal " +
-  "not or pass raise return try while with yield print confusion_matrix classification_report " +
-  "accuracy_score recall_score precision_score f1_score").split(" "));
+  "not or pass raise return try while with yield print metrics skmetrics sklearn confusion_matrix classification_report " +
+  "accuracy_score recall_score precision_score f1_score roc_auc_score").split(" "));
 const variable = s=>/^[A-Za-z_]\w{0,99}$/.test(s) && !keywords.has(s);
 const score = /^(?:accuracy|precision|recall|f1)_score\(\s*(\w+)\s*,\s*(\w+)\s*\)$/;
 const scalar = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-const metric = /^(confusion_matrix|classification_report)\s*\(\s*(\w+)\s*,\s*(\w+)\s*([,\s][\s\S]*|)\)$/;
+const metric = /^(?:(?:metrics|skmetrics|sklearn\.metrics)\.)?(confusion_matrix|classification_report)\s*\(\s*(\w+)\s*,\s*(\w+)\s*([,\s][\s\S]*|)\)$/;
 const imported=/^from\s+sklearn\.metrics\s+import\s+(.+)$/;
 const display=/^print\s*\(\s*(.*?)\s*\)$/;
 const binding=/^([A-Za-z_]\w*)\s*=\s*(.+)$/;
@@ -43,7 +43,7 @@ function tableCall(s) {
   const [,kind,a,b,rest]=match;
   if(!variable(a) || !variable(b) || a===b)return;
   const matrix=kind==="confusion_matrix";
-  const item={matrix,args:a+","+b};
+  const item={matrix,args:a+","+b,api:s.slice(0,s.indexOf(kind))};
   let tail=rest.trim();
   if (tail && tail!==",") {
     if(matrix || !tail.startsWith(","))return;
@@ -79,9 +79,70 @@ function literal(s){
   if(m && !/\\(?!n)/.test(m[2]))return m[2].replace(/\\n/g,"\n").trim();
 }
 
+function metricImport(line){
+  const from=imported.exec(line);
+  if(!from)return false;
+  const src=from[1], wrapped=src.startsWith("(") && src.endsWith(")");
+  const names=(wrapped ? src.slice(1,-1).trim().replace(/,$/,"") : src).split(",");
+  return names.every(s=>/^(?:confusion_matrix|classification_report|accuracy_score|precision_score|recall_score|f1_score|roc_auc_score)$/.test(s.trim()));
+}
+function matches(call,block){
+  return block && typeof block!=="string" && !!block.matrix===call.matrix &&
+    (!call.digits || call.digits===block.digits) &&
+    (!call.names || (call.names.length===block.n && call.names.every((name,i)=>name===block.rows[i].label)));
+}
+
+// Support an explicit two-result producer followed by two plain consumers.
+// No global name lookup: a stored result never crosses unrelated statements.
+export function storedTables(producer,first,second){
+  const lines=statements(producer);
+  if(!lines)return;
+  while(lines.length && metricImport(lines[0]))lines.shift();
+  if(lines.length!==2)return;
+  const vars=new Map();
+  for(const line of lines){
+    const a=binding.exec(line);
+    if(!a || !variable(a[1]) || vars.has(a[1]))return;
+    const call=tableCall(a[2]);
+    if(!call)return;
+    vars.set(a[1],call);
+  }
+  const [a,b]=vars.values();
+  if(a.matrix===b.matrix || a.api!==b.api || a.args!==b.args || a.args.split(",").some(key=>vars.has(key)))return;
+  const result=[];
+  for(const s of [first,second]){
+    const body=statements(s);
+    if(body?.length!==1)return;
+    const name=display.exec(body[0])?.[1];
+    if(!vars.has(name))return;
+    result.push(vars.get(name));vars.delete(name);
+  }
+  return result;
+}
+
+// Common estimator construction is allowed only before the first output.
+// No user-defined functions, callbacks, unpacking or nested arguments.
+function estimator(rhs){
+  const m=/^(?:SVC|LinearSVC|LogisticRegression|KNeighborsClassifier|DecisionTreeClassifier|RandomForestClassifier|GaussianNB|MultinomialNB|GradientBoostingClassifier|AdaBoostClassifier|XGBClassifier)\(([^()]*)\)$/.exec(rhs);
+  if(!m)return false;
+  if(!m[1].trim())return true;
+  const seen=new Set();
+  for(const field of m[1].trim().replace(/,$/,"").split(",")){
+    const opt=/^([A-Za-z_]\w*)\s*=\s*(True|False|None|-?\d+(?:\.\d+)?|'[\w.-]+'|"[\w.-]+")$/.exec(field.trim());
+    if(!opt || !variable(opt[1]) || seen.has(opt[1]))return false;
+    seen.add(opt[1]);
+  }
+  return true;
+}
+
 // A trace contains exact table locations and individual non-table lines.
 // Distinguish an unexplained log from a label or score printed by the code.
-export function describe(source,trace,expression=false) {
+export function describe(source,trace,expression=false,saved) {
+  if(saved){
+    if(!expression && trace.length===1 && matches(saved.call,trace[0]) && !trace[0].raw.startsWith("array("))
+      return {records:[{block:trace[0],args:saved.call.args,from:saved.from}]};
+    return;
+  }
   const lines=statements(source);
   if(!lines?.length || trace.length>64)return;
   let index=0,prepared=false,pending,scoreArgs,logs=0;
@@ -99,13 +160,20 @@ export function describe(source,trace,expression=false) {
     if(args)scoreArgs=args;
     return true;
   }
-  if(expression && (lines.length!==1 || !score.test(lines[0])))return;
-  for(const line of lines){
-    const from=imported.exec(line);
-    if(from){
-      if(!from[1].split(",").every(s=>/^(?:confusion_matrix|classification_report|accuracy_score|precision_score|recall_score|f1_score)$/.test(s.trim())))return;
-      continue;
+  if(expression){
+    if(lines.length!==1 || trace.length!==1)return;
+    const call=tableCall(lines[0]),block=trace[0];
+    if(call?.matrix && matches(call,block) && block.raw.startsWith("array(")){
+      return {records:[{block,args:call.args,api:call.api}]};
     }
+    if(!score.test(lines[0]))return;
+  }
+  const models=new Set();
+  for(const line of lines){
+    if(metricImport(line))continue;
+    const fit=/^(\w+)\.fit\(\s*(\w+)\s*,\s*(\w+)\s*\)$/.exec(line);
+    if(fit && !pending && !records.length && !logs && models.has(fit[1]) &&
+        variable(fit[2]) && variable(fit[3]))continue;
     const assign=binding.exec(line);
     if(assign && !pending){
       const [,dest,rhs]=assign,call=tableCall(rhs);
@@ -114,6 +182,9 @@ export function describe(source,trace,expression=false) {
       }
       // A prediction prepared before BOTH tables can start a new chain,
       // but can never continue the preceding one.
+      if(!records.length && !logs && variable(dest) && estimator(rhs)){
+        models.add(dest);prepared=true;continue;
+      }
       const predict=/^(\w+)\.predict\(\s*(\w+)\s*\)$/.exec(rhs);
       if(!records.length && !logs && variable(dest) &&
           ((predict && variable(predict[1]) && variable(predict[2])) ||
@@ -149,11 +220,9 @@ export function describe(source,trace,expression=false) {
     const call=pending && body===pending.dest ? pending.call : tableCall(body);
     if(!call || (pending && body!==pending.dest) || !printed(prefix))return;
     const block=trace[index++];
-    if(!block || typeof block==="string" || !!block.matrix!==call.matrix ||
-       (call.digits && call.digits!==block.digits) ||
-       (call.names && (call.names.length!==block.n || call.names.some((name,i)=>name!==block.rows[i].label))))return;
+    if(!matches(call,block) || (block.matrix && block.raw.startsWith("array(")))return;
     pending=null;
-    records.push({block,args:call.args});
+    records.push({block,args:call.args,api:call.api});
   }
   if(pending || index!==trace.length || records.length>2 ||
      records.some(r=>scoreArgs && scoreArgs!==r.args))return;

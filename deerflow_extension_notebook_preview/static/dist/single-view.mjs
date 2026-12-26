@@ -38,20 +38,26 @@ export function mountSingle(view, file, {add, button, t, onError}) {
     const {actual, predicted, via, skipped, matrixRun, reportRun} = link;
     const cells = [[matrixCell, matrixRun]];
     if (reportCell !== matrixCell) cells.push([reportCell, reportRun]);
+    if(link.producer)cells.push([link.producer.cell,link.producer.run]);
     cells.sort(([a], [b]) => a - b);
-    const reason = via === "same" ? t("Same cell", "同一单元格") :
+    const reason = link.producer ? t("Two saved results from one cell", "两个结果出自同一单元格") :
+      via === "same" ? t("Same cell", "同一单元格") :
       via === "adjacent" ? t("Adjacent cells", "相邻单元格") :
         t(skipped === 1 ? "1 intervening cell" : skipped+" intervening cells", "中间隔了 "+skipped+" 个单元格");
     const note = add(card, "section");
     note.dataset.autoLink = via;
     add(note, "header", t("Linked automatically", "自动配对")+" · "+reason);
-    const names = add(note, "div", t("Both calls use ", "两次调用的真实标签均为 "));
+    const names = add(note, "div", t("Both calls pass ", "两次调用均传入 "));
     add(names, "code", actual);
-    add(names, "span", t(" for labels and ", "，预测值均为 "));
+    add(names, "span", t(" first and ", " 作为第一项，"));
     add(names, "code", predicted);
-    add(names, "span", t(" for predictions.", "。"));
+    add(names, "span", t(" second.", " 作为第二项。"));
     add(note, "div", cells.map(([n, run]) => cell(n) +
       (run == null ? "" : t(" (execution "+run+")", "（执行序号 "+run+"）"))).join(" → "));
+    if(cells.length>1 && cells.some(([,run])=>run==null)){
+      add(note,"div",t("Execution counts are missing. Check the original run order.",
+        "缺少执行序号，请核实原始运行顺序。"));
+    }
     const source = add(note, "details");
     add(source, "summary", t("View saved code", "查看已保存的代码"));
     const excerpts = add(source, "div");

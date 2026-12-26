@@ -1,6 +1,6 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
 import { readClassificationReport } from "./classification.mjs";
-import { describe, isMetricHeading } from "./links.mjs";
+import { describe, isMetricHeading, storedTables } from "./links.mjs";
 
 const cap = 8 * 1024 * 1024;
 function join(parts, max) {
@@ -148,7 +148,7 @@ function expressions(source) {
     });
 }
 
-function collect(cell,index,out,budget){
+function collect(cell,index,out,budget,saved){
   const limited=()=>{out.limited=true;};
   const source=join(cell.source,32768);
   const items=cell.outputs;
@@ -160,7 +160,8 @@ function collect(cell,index,out,budget){
   if(items.length>2048){limited();return;}
   let plain=true,raw="",chunks=[],newlines=0,failed=false;
   const found=[],trace=[];
-  const scalarResult=items.length===1 && items[0]?.output_type==="execute_result" &&
+  const expression=Number.isSafeInteger(cell.execution_count) && cell.execution_count>0 &&
+    items.length===1 && items[0]?.output_type==="execute_result" &&
     items[0].execution_count===cell.execution_count && Object.keys(items[0].data??{}).length===1;
   function flush() {
     if (!raw) return;
@@ -217,8 +218,8 @@ function collect(cell,index,out,budget){
   }
   if(!failed)flush();
   if(failed || found.length>2)return;
-  if((plain || (scalarResult && !found.length)) && !found.some(block=>block.prefix)){
-    const plan=describe(source,trace,scalarResult);
+  if((plain || expression) && !found.some(block=>block.prefix)){
+    const plan=describe(source,trace,expression,saved);
     if(plan){
       for(const row of plan.records)row.order=cell.execution_count;
       return plan;
@@ -251,7 +252,7 @@ export function review(book) {
     if(cell?.cell_type==="code" && n!=null)frequencies.set(n,(frequencies.get(n)||0)+1);
   }
   function pair(a,b,between=[]){
-    if(a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
+    if(a.from!==b.from || a.api!==b.api || a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
     if(between.some(x=>x.args && x.args!==a.args))return;
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
     const run=[a.order,...between.map(x=>x.order),b.order];
@@ -264,9 +265,11 @@ export function review(book) {
     const link={actual,predicted,via:distance===0?"same":distance===1?"adjacent":"bridge",
       skipped:Math.max(0,distance-1),matrixRun:(a.block.matrix ? a.order:b.order)??null,
       reportRun:(a.block.matrix ? b.order:a.order)??null};
+    if(a.from)link.producer=a.from;
     candidates.push({m,r,stale,link});
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
+  const stored=new Map();
   let previous,between=[];
   for(const [i,cell] of book.cells.entries()){
     if(!cell || !["code","markdown","raw"].includes(cell.cell_type))throw new TypeError("Invalid cell");
@@ -275,7 +278,19 @@ export function review(book) {
     if(previous && i+1-previous.block.cell>6)previous=null;
     if(cell.cell_type==="markdown" && cell.execution_count==null && !cell.outputs?.length &&
        isMetricHeading(join(cell.source,256)))continue;
-    const plan=cell.cell_type==="code" && collect(cell,i+1,out,budget);
+    if(cell.cell_type==="code" && Array.isArray(cell.outputs) && !cell.outputs.length &&
+       Number.isSafeInteger(cell.execution_count) && cell.execution_count>0 && i+2<book.cells.length){
+      const triple=book.cells.slice(i,i+3);
+      if(triple.every((c,j)=>c?.cell_type==="code" && c.execution_count===cell.execution_count+j &&
+        frequencies.get(c.execution_count)===1 && (!j || c.outputs?.length))){
+        const calls=storedTables(...triple.map(c=>join(c.source,16384)));
+        if(calls){
+          const from={cell:i+1,run:cell.execution_count};
+          calls.forEach((call,j)=>stored.set(i+j+1,{call,from}));
+        }
+      }
+    }
+    const plan=cell.cell_type==="code" && collect(cell,i+1,out,budget,stored.get(i));
     if(out.limited)break;
     if(plan && plan.records.length===0){
       if(previous)between.push({order:cell.execution_count,args:plan.scoreArgs});
