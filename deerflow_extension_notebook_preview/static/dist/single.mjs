@@ -1,6 +1,6 @@
 // Read untrusted saved output as text. Never evaluate notebook source or MIME data.
 import { readClassificationReport } from "./classification.mjs";
-import { describe, isMetricHeading, storedTables } from "./links.mjs";
+import { describe, isMetricHeading, storedTables, metricImportsOnly } from "./links.mjs";
 
 const cap = 8 * 1024 * 1024;
 function join(parts, max) {
@@ -153,6 +153,7 @@ function collect(cell,index,out,budget,saved){
   const source=join(cell.source,32768);
   const items=cell.outputs;
   if (!Array.isArray(items) || !items.length) {
+    if(Array.isArray(items) && !items.length && metricImportsOnly(source))return {records:[]};
     if(expressions(source).some(Boolean))out.missing.push(index);
     return;
   }
@@ -253,7 +254,8 @@ export function review(book) {
   }
   function pair(a,b,between=[]){
     if(a.from!==b.from || a.api!==b.api || a.args!==b.args || !!a.block.matrix===!!b.block.matrix)return;
-    if(between.some(x=>x.args && x.args!==a.args))return;
+    const operands=a.args.split(",");
+    if(between.some(x=>(x.args && x.args!==a.args) || operands.includes(x.write)))return;
     const [m,r]=a.block.matrix ? [a.block,b.block] : [b.block,a.block];
     const run=[a.order,...between.map(x=>x.order),b.order];
     const distance=Math.abs(m.cell-r.cell);
@@ -270,12 +272,12 @@ export function review(book) {
     for(const n of new Set([m.cell,r.cell]))used.set(n,(used.get(n)||0)+1);
   }
   const stored=new Map();
-  let previous,between=[];
+  // Keep the entire small window. A different model can have its own
+  // open pair. Repeated candidates for the same table remain ambiguous.
+  let recent=[];
   for(const [i,cell] of book.cells.entries()){
     if(!cell || !["code","markdown","raw"].includes(cell.cell_type))throw new TypeError("Invalid cell");
-    // A heading does not run. Only recognised scalar output can cross an
-    // executable cell. Everything else ends the current chain.
-    if(previous && i+1-previous.block.cell>6)previous=null;
+    recent=recent.filter(step=>i+1-step.index<=6);
     if(cell.cell_type==="markdown" && cell.execution_count==null && !cell.outputs?.length &&
        isMetricHeading(join(cell.source,256)))continue;
     if(cell.cell_type==="code" && Array.isArray(cell.outputs) && !cell.outputs.length &&
@@ -292,15 +294,19 @@ export function review(book) {
     }
     const plan=cell.cell_type==="code" && collect(cell,i+1,out,budget,stored.get(i));
     if(out.limited)break;
-    if(plan && plan.records.length===0){
-      if(previous)between.push({order:cell.execution_count,args:plan.scoreArgs});
+    if(!plan || plan.records.length===2){
+      if(plan)pair(...plan.records);
+      recent=[];
       continue;
     }
-    const records=plan?.records;
-    if(records?.length===2)pair(...records);
-    else if(previous && records && !plan.prepared)pair(previous,records[0],between);
-    previous=records?.length===1 ? records[0] : null;
-    between=[];
+    if(plan.prepared)recent=[];
+    const row=plan.records[0];
+    if(row){
+      for(const [j,step] of recent.entries()){
+        if(step.row)pair(step.row,row,recent.slice(j+1));
+      }
+    }
+    recent.push({index:i+1,row,order:cell.execution_count,args:plan.scoreArgs,write:plan.write});
   }
   // An incomplete scan can hide overlaps and must not emit automatic findings.
   if(out.limited) return {...out,checked:[],suggested:[],matrices:[],reports:[]};

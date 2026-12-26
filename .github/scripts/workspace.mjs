@@ -374,6 +374,34 @@ try {
   }
   console.log("Cross-cell link and rebind controls passed.");
 
+  // Both reports have identical numbers. The variable names are the only
+  // way to tell which matrix belongs to each classification report.
+  const savedMatrix = (key,n,repr) => ({
+    ...code("cm_" + key + " = confusion_matrix(y_test, pred_" + key + ")\ncm_" + key, "", n),
+    outputs:[{output_type:"execute_result",execution_count:n,metadata:{},data:{"text/plain":repr}}],
+  });
+  const runs=Buffer.from(JSON.stringify({
+    nbformat:4, nbformat_minor:4, metadata:{language_info:{name:"python"}},
+    cells:[
+      savedMatrix("a",8,"array([[15,0,0], [0,14,1], [0,2,13]])"),
+      savedMatrix("b",9,"array([[14,1,0], [0,14,1], [1,0,14]])"),
+      code("print(classification_report(y_test, pred_a))",report,10),
+      code("print(classification_report(y_test, pred_b))",report,11),
+    ],
+  }));
+  await pick("first","interleaved.ipynb",runs);
+  await single.click();
+  const paired=workspace.locator('[data-single-review="ready"]');
+  await paired.waitFor({timeout:15000});
+  for(const [status,key,m,r] of [["compatible","a",1,3],["conflict","b",2,4]]){
+    const match=paired.locator("[data-single-pair="+status+"]");
+    assert.deepEqual(await match.locator("small").allTextContents(),["Matrix · Cell "+m,"Report accuracy · Cell "+r]);
+    assert.deepEqual(await match.locator("[data-auto-link] code").allTextContents(),["y_test","pred_"+key]);
+  }
+  await shot(paired, "interleaved");
+  await reset();
+  console.log("Independent interleaved model links passed.");
+
   const cleared = JSON.parse(fresh);
   for (const cell of cleared.cells.filter(c => c.cell_type === "code")) {
     cell.outputs = [];

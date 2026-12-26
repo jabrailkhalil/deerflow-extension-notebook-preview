@@ -205,3 +205,39 @@ test("the stored result link also identifies the cell containing the calls", () 
   const b=notebook([code(definitions), code("print(cm)",matrix.outputs[0]), code("print(cr)",report.outputs[0])]);
   assert.deepEqual(review(b).checked[0].link.producer,{cell:1,run:1});
 });
+
+const matrixImport = "from sklearn.metrics import confusion_matrix";
+const numbered = {...heading, source: "# 6. Classification Report"};
+scenario("only an import and a numbered heading", (m, r) =>
+  [m, code(matrixImport), numbered, r], [1, 4]);
+scenario("import and display a bare matrix", (_, r, bad) =>
+  [code(matrixImport + "\n" + bareMatrix, arrayResult(bad)), r], [1, 2]);
+
+const savedMatrix = (model, count, bad, name = "cm_" + model.toLowerCase()) =>
+  code(`${name} = confusion_matrix(y_test, pred_${model})\n${name}`, arrayResult(bad, count));
+const savedReport = (model, name = "r" + model.toLowerCase()) =>
+  code(`${name} = classification_report(y_test, pred_${model})\nprint(${name})`, report.outputs[0]);
+
+// Identical reports give no evidence about which matrix goes with which run.
+for (const order of ["AB", "BA"]) test("interleaved predictions with reports in order " + order, () => {
+  for (const bad of [false, true]) {
+    const book = notebook([savedMatrix("A", 1, false), savedMatrix("B", 2, bad),
+      savedReport(order[0]), savedReport(order[1])]);
+    const pairs = review(book).checked.map(p => [p.matrixCell, p.reportCell, p.conflict]);
+    assert.deepEqual(pairs.sort((a, b) => a[0] - b[0]), [
+      [1, 3 + order.indexOf("A"), false], [2, 3 + order.indexOf("B"), bad]
+    ]);
+  }
+});
+
+for (const [name, middle] of [
+  ["result overwrites earlier predictions", savedMatrix("B", 2, false, "pred_A")],
+  ["predictions reassigned between saved results", code("pred_A = model.predict(X)")],
+  ["unrecognised code between saved results", code("evaluate()")],
+  ["two matrices for the same predictions", savedMatrix("A", 2, false, "another_cm")]
+]) scenario(name, (_, r, bad) => [savedMatrix("A", 1, bad), middle, savedReport("A")]);
+scenario("saved array missing its own execution count", (_, r, bad) => {
+  const m = savedMatrix("A", 1, bad);
+  delete m.outputs[0].execution_count;
+  return [m, savedReport("A")];
+});

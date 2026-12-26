@@ -161,13 +161,20 @@ export function describe(source,trace,expression=false,saved) {
     return true;
   }
   if(expression){
-    if(lines.length!==1 || trace.length!==1)return;
-    const call=tableCall(lines[0]),block=trace[0];
+    // Jupyter displays only the last expression. A local assignment must
+    // be followed immediately by the same name, never a second expression.
+    while(lines.length && metricImport(lines[0]))lines.shift();
+    if(trace.length!==1 || !lines.length || lines.length>2)return;
+    const dest=lines.length===2 ? binding.exec(lines[0]) : null;
+    if(lines.length===2 && (!dest || !variable(dest[1]) || lines[1]!==dest[1]))return;
+    const call=tableCall(dest ? dest[2] : lines[0]),block=trace[0];
     if(call?.matrix && matches(call,block) && block.raw.startsWith("array(")){
-      return {records:[{block,args:call.args,api:call.api}]};
+      if(dest && call.args.split(",").includes(dest[1]))return;
+      return {records:[{block,args:call.args,api:call.api}],write:dest?.[1]};
     }
-    if(!score.test(lines[0]))return;
+    if(lines.length!==1 || !score.test(lines[0]))return;
   }
+  let write;
   const models=new Set();
   for(const line of lines){
     if(metricImport(line))continue;
@@ -178,7 +185,7 @@ export function describe(source,trace,expression=false,saved) {
     if(assign && !pending){
       const [,dest,rhs]=assign,call=tableCall(rhs);
       if(call && !call.args.split(",").includes(dest) && variable(dest)){
-        pending={dest,call};continue;
+        write=dest;pending={dest,call};continue;
       }
       // A prediction prepared before BOTH tables can start a new chain,
       // but can never continue the preceding one.
@@ -227,12 +234,17 @@ export function describe(source,trace,expression=false,saved) {
   if(pending || index!==trace.length || records.length>2 ||
      records.some(r=>scoreArgs && scoreArgs!==r.args))return;
   if(!records.length && (prepared || logs!==1))return;
-  return {records,prepared,scoreArgs};
+  return {records,prepared,scoreArgs,write};
+}
+
+export function metricImportsOnly(text){
+  const lines=statements(text);
+  return !!lines?.length && lines.every(metricImport);
 }
 
 // Only cross an ordinary metric heading. Free prose may announce another
 // test split, dataset or model, even though Markdown itself does not run.
 export function isMetricHeading(text){
   return typeof text==="string" && text.length<=256 &&
-    /^(?:#{1,6}\s*)?(?:classification (?:metrics|report)|confusion matrix|metrics|evaluation|results|model evaluation|classification results)?[ :]*$/i.test(text.trim());
+    /^(?:#{1,6}\s*)?(?:\d{1,3}[.)]\s+)?(?:classification (?:metrics|report)|confusion matrix|metrics|evaluation|results|model evaluation|classification results|calculating accuracy metrics)?[ :]*$/i.test(text.trim());
 }
