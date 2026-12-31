@@ -1,4 +1,4 @@
-name: Compare imports on released extension installs
+name: Compare installed packages, native files and imports
 on:
   push:
     branches: [validation/registry-host-check]
@@ -19,8 +19,10 @@ jobs:
         extension:
           - slug: notebook-preview
             ref: 99b03eb9f17ea2d716b7e90607855fd333c87614
+            sha256: 346a080d6e93956a2f3b24902bffd27bdc2e7c4924ff9de791e5b48f065f0c19
           - slug: anysearch
             ref: f9b57c1515bb2fd22e4847a827de94724eb7548f
+            sha256: fd403e36abe1641c53d5839d593fa3d7f9dd67854075613df4068d883d420c77
     name: ${{ matrix.extension.slug }} on ${{ matrix.host.version }}
     env:
       HOST_VERSION: ${{ matrix.host.version }}
@@ -61,7 +63,27 @@ jobs:
           for package in ("deerflow-harness", "deerflow-extension-api"):
               print(f"{package}=={version(package)}")
           PY
+      - name: Prepare Syft outside the host
+        id: scanner
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          asset=syft_1.58.0_linux_amd64.tar.gz
+          gh release download v1.58.0 --repo anchore/syft --pattern "$asset"
+          echo "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8  $asset" | sha256sum --check
+          tar -xzf "$asset" syft
+          ./syft version
       - name: Check baseline and install the published wheel
+        id: install
+        env:
+          EXPECTED_WHEEL: ${{ matrix.extension.sha256 }}
+          SCANNER_READY: ${{ steps.scanner.outcome }}
+          SYFT_CHECK_FOR_APP_UPDATE: 'false'
+          SYFT_FILE_METADATA_SELECTION: all
+          SYFT_FILE_METADATA_DIGESTS: sha256
         run: |
           set -euo pipefail
           py="$GITHUB_WORKSPACE/host/backend/.venv/bin/python"
@@ -71,19 +93,30 @@ jobs:
             echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           } | tee "$RUNNER_TEMP/revisions.txt"
           cat "$RUNNER_TEMP/host-constraints.txt"
+          site=$("$py" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
           snapshot() {
             PYTHONPATH="$GITHUB_WORKSPACE/host/backend" "$py" -B probe.py | tee "$RUNNER_TEMP/$1.json"
             "$py" -c 'from importlib.metadata import distributions; print(chr(10).join(sorted(d.name+"=="+d.version for d in distributions())))' > "$RUNNER_TEMP/$1.txt"
+            # Keep the integration test independent of failures in the new evidence capture.
+            "$py" -B inventory.py "$1" || echo "::warning::Incomplete $1 metadata"
+            if [ "$SCANNER_READY" = success ]; then
+              "$RUNNER_TEMP/syft" scan "dir:$site" \
+                --select-catalogers +sbom-cataloger,+python-installed-package-cataloger \
+                -o "syft-json=$RUNNER_TEMP/$1.syft.json" \
+                -o "cyclonedx-json=$RUNNER_TEMP/$1.cdx.json" \
+                || echo "::warning::Incomplete $1 SBOM"
+            fi
           }
           snapshot before
           python -m pip download --no-deps --only-binary=:all: -d "$RUNNER_TEMP/wheel" "$PACKAGE==$VERSION"
           files=("$RUNNER_TEMP"/wheel/*.whl)
           test "${#files[@]}" -eq 1
           sha256sum "${files[0]}" | tee "$RUNNER_TEMP/wheel.sha256"
+          echo "$EXPECTED_WHEEL  ${files[0]}" | sha256sum --check
           uv pip install --python "$py" --constraint "$RUNNER_TEMP/host-constraints.txt" "${files[0]}"
           snapshot after
           diff -u "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt" || test "$?" -eq 1
-      - name: Install the published wheel and run offline integration
+      - name: Run offline integration with the same wheel
         id: compatibility
         env:
           PYTHONPATH: ${{ github.workspace }}/host/backend
@@ -128,11 +161,18 @@ jobs:
           echo "COMPATIBILITY_RESULT=$result"
           echo "$PACKAGE==$VERSION on DeerFlow $HOST_VERSION: **$result**" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = passed
+      - name: Verify measurements separately from compatibility
+        if: always() && steps.install.outcome == 'success'
+        run: |
+          set -euo pipefail
+          py="$GITHUB_WORKSPACE/host/backend/.venv/bin/python"
+          "$py" -B -m unittest -v test_inventory
+          "$py" -B inventory.py report
       - name: Save the measurements
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: imports-${{ matrix.extension.slug }}-${{ matrix.host.version }}-${{ github.run_attempt }}
+          name: inventory-${{ matrix.extension.slug }}-${{ matrix.host.version }}-${{ github.run_attempt }}
           retention-days: 7
           path: |
             ${{ runner.temp }}/revisions.txt
@@ -143,3 +183,10 @@ jobs:
             ${{ runner.temp }}/before.txt
             ${{ runner.temp }}/after.txt
             ${{ runner.temp }}/compatibility.xml
+            ${{ runner.temp }}/before.inventory.json
+            ${{ runner.temp }}/after.inventory.json
+            ${{ runner.temp }}/before.syft.json
+            ${{ runner.temp }}/after.syft.json
+            ${{ runner.temp }}/before.cdx.json
+            ${{ runner.temp }}/after.cdx.json
+            ${{ runner.temp }}/summary.json
