@@ -1,0 +1,44 @@
+name: Verify and record the offline notebook comparison
+on:
+  push:
+    branches: [demo/juejin-notebook]
+    paths: ['*.cjs', '*.mjs', '*.ipynb', 'template.html', 'build.py', '.github/workflows/demo.yml']
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up Chinese fonts and recording tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk ffmpeg
+          npm install --ignore-scripts --no-fund --no-audit --no-save playwright-core@1.56.1
+          google-chrome --version
+      - name: Test both languages and both files offline
+        run: |
+          python3 build.py
+          node test.cjs
+      - name: Capture one playback in Chromium
+        run: |
+          node record.cjs
+          ffmpeg -loglevel error -framerate 10 -i frames/%03d.png -vf "fps=30,format=yuv420p" -vcodec libx264 -threads 3 -crf 15 -movflags +faststart Notebook-Preview.mp4
+          ffmpeg -loglevel error -framerate 10 -i frames/%03d.png -filter_complex "fps=5,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" -loop 0 Notebook-Preview.gif
+          for f in Notebook-Preview.mp4 Notebook-Preview.gif; do
+            ffprobe -v error -show_entries stream=width,height,nb_frames,duration "$f"
+            ffmpeg -v error -xerror -i "$f" -f null -
+          done
+          du -h Notebook-Preview.*
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Notebook-Preview
+          path: |
+            Notebook-Preview.*
+            sample-*.png
+          if-no-files-found: error
+          retention-days: 7
